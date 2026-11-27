@@ -36,10 +36,12 @@ class Inference:
                  momentum: float = 0.9, nsamp: int = 1200, deproject: list | None = None,
                  pcilc_eps: float | None = None,
                  run_id: str | None = None, filter_type: str | None = "auto", masked: bool = False,
-                 split: list | None = None, mask_index: int | None = None):
+                 split: list | None = None, mask_index: int | None = None, residual_mask: int | None = None):
         """masked: the model was trained with the masked loss (--masked); its outputs are named ml-masked.
         mask_index: mask of that loss, None = Planck 2018 common mask, 1..30 = that mask of masks_fsky_078_to_099
         (implies masked; outputs are named ml-masked-mask<KK>).
+        residual_mask: mask of that loss is ILC residual mask K of this SILC configuration instead (implies masked;
+        outputs are named ml-masked-ilc-mask<KK>).
         split: the train/validation/test split the model was trained with (the normalisation statistics file is
         named after its training-split size); None keeps the data handler's default."""
 
@@ -64,7 +66,8 @@ class Inference:
         self.deproject = deproject  # components deprojected by the cILC inputs, e.g. ["tsz"]; None for the plain ILC
         self.pcilc_eps = pcilc_eps
         self.mask_index = mask_index
-        self.masked = masked or mask_index is not None  # model trained with the masked loss -> outputs tagged ml-masked
+        self.residual_mask = residual_mask
+        self.masked = masked or mask_index is not None or residual_mask is not None  # model trained with the masked loss -> outputs tagged ml-masked
         self.run_id = (run_id or "").strip()
         if not self.run_id:
             raise ValueError("run_id must be provided for inference outputs.")
@@ -101,6 +104,7 @@ class Inference:
             run_id=self.run_id,
             frozen_stats=True,  # predictions must be de-normalised with the statistics the model was trained on
             mask_index=self.mask_index,
+            residual_mask=self.residual_mask,
             **({} if split is None else {"split": split}),
         )
 
@@ -282,7 +286,7 @@ class Inference:
 
         Saves under ML/cmb_prediction/<run_id>/ilc_ml_maps/checkpoint_<epoch>/
         (<stem> = <mode>_<ml>_<extract_comp>_from-<component>_f..._r<realisation>_..._ckpt<epoch>; <ml> = ml,
-        ml-masked or ml-masked-mask<KK>, see utils.ml_tag):
+        ml-masked, ml-masked-mask<KK> or ml-masked-ilc-mask<KK>, see utils.ml_tag):
           <stem>.npy       : cleaned CMB map (MW sampling)
           <stem>_maps.png  : mollviews of ILC, ILC + ML and their difference (the predicted foreground residual,
                              expected to look like dust/tSZ, not CMB)
@@ -292,8 +296,9 @@ class Inference:
                          map as Pipeline.step_power_spec(source="processed", component="cmb", frequency="143"))
           "alm_pseudo" : masked model only: alm of (map x training mask) for the same maps, what NaMaster's NmtField
                          computes; hp.alm2cl of it is the pseudo-C_ell. The training mask is the Planck 2018 common
-                         mask or mask <mask_index>, apodised over 2 deg (data_handler.mask_hp)
-          "mask_info"  : masked model only: mask_index (0 = Planck common mask), apodisation_deg, f_sky, f_sky2
+                         mask, mask <mask_index> or ILC residual mask <residual_mask>, apodised over 2 deg (data_handler.mask_hp)
+          "mask_info"  : masked model only: mask_index (0 = not one of the fsky masks), apodisation_deg, f_sky, f_sky2,
+                         and residual_mask for an ILC residual mask run
         and "cmb_mw", "save_path", "maps_png". The alm of all realisations are saved by pipeline_ml.apply_to_realisations.
         """
         lmax = self.lmax
@@ -344,6 +349,8 @@ class Inference:
                           for k, a in alm.items()}
             mask_info = {"mask_index": int(self.mask_index or 0), "apodisation_deg": apodisation_deg,
                          "f_sky": float(mask.mean()), "f_sky2": float(np.mean(mask ** 2))}
+            if self.residual_mask is not None:
+                mask_info["residual_mask"] = int(self.residual_mask)
 
         return {"cmb_mw": cmb_mw, "alm": alm, "alm_pseudo": alm_pseudo, "mask_info": mask_info,
                 "save_path": save_path, "maps_png": maps_png}
@@ -595,7 +602,7 @@ class Inference:
             filename = os.path.basename(
                 self.file_templates.file_templates["ilc_ml"].format(
                     mode=mode,
-                    ml=ml_tag(self.masked, self.mask_index),
+                    ml=ml_tag(self.masked, self.mask_index, self.residual_mask),
                     extract_comp=self.extract_comp,
                     frequencies=frequencies,
                     component=self.data_handler.component_of(realisation, component),  # the part of a mixed tag

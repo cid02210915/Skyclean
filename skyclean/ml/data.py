@@ -27,7 +27,8 @@ class CMBFreeILC():
                  pcilc_eps: float | None = None, 
                  batch_size: int = 32, split: list = [0.8, 0.1, 0.1], directory: str = "data/", random: bool = False,
                  prefetch: bool = False, produce_residuals: bool = True, stats_component: str | None = None,
-                 run_id: str | None = None, frozen_stats: bool = False, mask_index: int | None = None):
+                 run_id: str | None = None, frozen_stats: bool = False, mask_index: int | None = None,
+                 residual_mask: int | None = None):
         """
         Parameters:
             extract_comp (str): Component to be extracted. e.g. "cmb"
@@ -60,6 +61,8 @@ class CMBFreeILC():
                 are older than the input/target maps (SILC re-run) an error is raised instead of refitting them.
             mask_index (int): Mask returned by load_mask_hp / mask_hp: None = Planck 2018 common mask, 1..30 = that
                 mask of <directory>/masks_fsky_078_to_099 (fsky from 0.78 to 0.99).
+            residual_mask (int): Use ILC residual mask K instead: the K-th mask (1 = smallest fsky) of this SILC
+                configuration in <directory>/residual_masks_80_20_binary. Not together with mask_index.
         """ 
         self.frequencies = frequencies
         self.n_channels_in = len(frequencies)
@@ -81,6 +84,7 @@ class CMBFreeILC():
         self.pcilc_eps = pcilc_eps
         self.frozen_stats = frozen_stats
         self.mask_index = mask_index
+        self.residual_mask = residual_mask
         # Must match the tag ProduceSILC wrote into the ILC filenames.
         self.mode = ilc_mode(deproject=self.deproject, pcilc_eps=pcilc_eps)
 
@@ -584,7 +588,20 @@ class CMBFreeILC():
 
     def load_mask_hp(self) -> np.ndarray:
         """Load the binary mask (Galactic coordinates): the Planck 2018 common CMB intensity mask (NSIDE 2048,
-        fsky~0.78), or with mask_index = 1..30 that mask of masks_fsky_078_to_099 (NSIDE 256, fsky 0.78 -> 0.99)."""
+        fsky~0.78), with mask_index = 1..30 that mask of masks_fsky_078_to_099 (NSIDE 256, fsky 0.78 -> 0.99), or with
+        residual_mask = K the K-th ILC residual mask (increasing fsky) of this SILC configuration (NSIDE 256, RING)."""
+        if self.residual_mask is not None:
+            pattern = self.file_templates["mask_residual"].format(
+                mode=self.mode, extract_comp=self.extract_comp, component=self.stats_component,
+                frequencies='_'.join(self.frequencies), lmax=self.lmax, N_directions=self.N_directions, lam=self.lam,
+                nsamp=self.nsamp)
+            paths = sorted(glob.glob(pattern))  # the fsky tags have the same width, so this is increasing fsky
+            if not 1 <= int(self.residual_mask) <= len(paths):
+                raise FileNotFoundError(f"ILC residual mask {self.residual_mask} requested, but {len(paths)} mask file(s) match {pattern}")
+            path = paths[int(self.residual_mask) - 1]
+            mask = np.load(path).astype(np.float64)
+            print(f"ILC residual mask {int(self.residual_mask):02d} of {len(paths)} loaded from {path} (fsky={mask.mean():.4f}).")
+            return mask
         if self.mask_index is not None:
             pattern = self.file_templates["mask_fsky"].format(index=int(self.mask_index))
             paths = glob.glob(pattern)

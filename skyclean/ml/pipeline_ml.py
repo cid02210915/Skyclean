@@ -166,6 +166,12 @@ def parse_args():
                         help="Masked ML with mask <index> of <directory>/masks_fsky_078_to_099 (1 = fsky 0.78 ... 30 = fsky 0.99) "
                              "instead of the Planck 2018 common mask; implies --masked. The run id gets the suffix "
                              "_mask<KK> and the outputs are tagged ml-masked-mask<KK>. Pass it again at evaluate/apply.")
+    parser.add_argument("--residual-mask", type=int, default=None, metavar="K",
+                        help="Masked ML with ILC residual mask K: the K-th mask (1 = smallest fsky) of this SILC "
+                             "configuration in <directory>/residual_masks_80_20_binary, instead of the Planck 2018 common "
+                             "mask or an fsky mask (not with --mask-index); implies --masked. The run id gets the suffix "
+                             "_ilc-mask<KK> and the outputs are tagged ml-masked-ilc-mask<KK>. Pass it "
+                             "again at evaluate/apply.")
     parser.add_argument("--eval-component", nargs="+", type=str, default=None, metavar="TAG",
                         help="apply: apply the trained model to the simulated SILC maps of these foreground mixtures "
                              "(e.g. cfn-dust-ff-spindust-sync, same lmax/N/lam/nsamp/mode), one after the other, instead of the "
@@ -252,6 +258,7 @@ def step_prepare_data(args) -> None:
         produce_residuals=False,
         run_id=args.run_id.strip(),
         mask_index=args.mask_index,
+        residual_mask=args.residual_mask,
     )
     dataset.produce_residuals()
     print(f"[Prepare] Input/target maps ready for {args.realisations} realisations.")
@@ -293,6 +300,7 @@ def step_train(args) -> str:
         early_stopping_patience=args.early_stopping_patience,
         early_stopping_min_delta=args.early_stopping_min_delta,
         mask_index=args.mask_index,
+        residual_mask=args.residual_mask,
     )
     cfg_path = trainer.save_run_config(vars(args))
     print(f"[train] run_id={trainer.run_id}")
@@ -401,7 +409,7 @@ def generate_spectrum_for_one(args=None, ckpt_dir: str | None = None, mask_hp: n
     # 3) auto-spectra: ilc_ml (MW) -> alm -> C_ell
     ilc_ml_filename = os.path.basename(ft["ilc_ml"].format(
         mode=mode,
-        ml=ml_tag(args.masked, args.mask_index),
+        ml=ml_tag(args.masked, args.mask_index, args.residual_mask),
         extract_comp=args.extract_comp,
         component=args.component,
         frequencies=freq_tag,
@@ -562,6 +570,7 @@ def step_evaluate(args, ckpt_dir: str | None = None):
         masked=args.masked,
         split=args.split,
         mask_index=args.mask_index,
+        residual_mask=args.residual_mask,
     )
     model = inference.load_model(force_load=True)
     if not model:
@@ -585,7 +594,8 @@ def step_apply(args, ckpt_dir: str | None = None) -> str:
     Apply the trained model to the observed Planck sky (Inference.predict_and_visualise_real_sky): saves the
     cleaned CMB map (MW .npy), the ILC / ILC + ML / difference map figure and the alm npz of the ILC and ILC + ML maps
     (see apply_to_realisations; the observed sky has no processed cmb) under <directory>/ML/cmb_prediction/<run_id>/ilc_ml_maps/checkpoint_<epoch>/.
-    With --masked (model trained masked) every output is tagged ml-masked instead of ml (ml-masked-mask<KK> with --mask-index).
+    With --masked (model trained masked) every output is tagged ml-masked instead of ml (ml-masked-mask<KK> with --mask-index,
+    ml-masked-ilc-mask<KK> with --residual-mask).
     Needs the SILC pipeline run with --components real --wavelet-components real (same lmax/N/lam/nsamp).
     Returns the path of the full-sky alm npz.
     """
@@ -614,6 +624,7 @@ def step_apply(args, ckpt_dir: str | None = None) -> str:
         masked=args.masked,
         split=args.split,
         mask_index=args.mask_index,
+        residual_mask=args.residual_mask,
     )
     model = inference.load_model(force_load=True)
     if not model:
@@ -657,14 +668,15 @@ def apply_to_realisations(args, inference: Inference, component: str, realisatio
     mixture for --eval-component, "real" for the observed sky). Per realisation Inference.predict_and_visualise_real_sky
     saves, under <directory>/ML/cmb_prediction/<run_id>/ilc_ml_maps/checkpoint_<epoch>/ with the from-<component> tag,
     the cleaned CMB map (MW .npy) and the ILC / ILC + ML / difference figure. The alm of all realisations are then
-    saved next to them (<stem> = the map name with r<FIRST>-<LAST>; it carries ml-masked-mask<KK> with --mask-index):
+    saved next to them (<stem> = the map name with r<FIRST>-<LAST>; it carries ml-masked-mask<KK> with --mask-index,
+    ml-masked-ilc-mask<KK> with --residual-mask):
       <stem>_alm_fullsky.npz : always. alm_processed_cmb, alm_ilc, alm_ilc_ml of shape (n_realisations, n_alm),
                                complex128, K, healpy ordering (no alm_processed_cmb for the observed sky);
                                hp.alm2cl(alm[, alm_y]) is the full-sky auto / cross spectrum
       <stem>_alm_pseudo.npz  : masked run only. The same arrays for (map x training mask), plus apodisation_deg,
                                f_sky, f_sky2 of that mask; hp.alm2cl is the pseudo-C_ell (to decouple with NaMaster)
     Both hold realisations, component, stats_component, checkpoint and lmax, and for a masked run mask_index
-    (0 = Planck 2018 common mask). Returns the path of the full-sky npz.
+    (0 = not one of the fsky masks) and, for an ILC residual mask run, residual_mask. Returns the path of the full-sky npz.
     """
     realisations = [int(r) for r in realisations]
     first, last = min(realisations), max(realisations)
@@ -681,7 +693,7 @@ def apply_to_realisations(args, inference: Inference, component: str, realisatio
     info = {"realisations": np.asarray(realisations, dtype=int), "component": component, "stats_component": args.component,
             "checkpoint": int(inference.loaded_checkpoint_epoch), "lmax": int(args.lmax)}
     mask_info = out["mask_info"]  # empty for an unmasked run
-    for kind, extra in (("fullsky", {k: v for k, v in mask_info.items() if k == "mask_index"}), ("pseudo", mask_info)):
+    for kind, extra in (("fullsky", {k: v for k, v in mask_info.items() if k in ("mask_index", "residual_mask")}), ("pseudo", mask_info)):
         if alms[kind]:
             path = f"{stem}_alm_{kind}.npz"
             np.savez(path, **info, **extra,
@@ -716,6 +728,14 @@ def main():
         args.masked = True
         args.run_id = f"{args.run_id.strip()}_mask{args.mask_index:02d}"
         print(f"[Mask] --mask-index {args.mask_index}: masked ML with mask {args.mask_index:02d}, run id {args.run_id}")
+    if args.residual_mask is not None:  # an ILC residual mask: masked ML, run id tagged with the mask
+        if args.mask_index is not None:
+            raise ValueError("--residual-mask and --mask-index select different mask sets; pass only one.")
+        if not args.run_id.strip():
+            raise ValueError("--residual-mask requires --run-id (the suffix _ilc-mask<KK> is appended to it).")
+        args.masked = True
+        args.run_id = f"{args.run_id.strip()}_ilc-mask{args.residual_mask:02d}"
+        print(f"[Mask] --residual-mask {args.residual_mask}: masked ML with ILC residual mask {args.residual_mask:02d}, run id {args.run_id}")
     needs_model = [s for s in ("evaluate", "apply") if s in steps]
     if needs_model and "train" not in steps and not args.run_id.strip() and not args.model_dir.strip():
         raise ValueError(
@@ -804,6 +824,9 @@ python3 -m skyclean.ml.pipeline_ml \
   --masked            # masked ML: training loss restricted to the Planck 2018 common mask; outputs tagged ml-masked
   --mask-index 7      # masked ML with mask 07 of <directory>/masks_fsky_078_to_099 (1 = fsky 0.78 ... 30 = fsky 0.99) instead;
                       # implies --masked, run id becomes <run-id>_mask07, outputs tagged ml-masked-mask07
+  --residual-mask 7   # masked ML with ILC residual mask 07 (7th in increasing fsky) of this SILC configuration in
+                      # <directory>/residual_masks_80_20_binary instead; implies --masked, run id becomes
+                      # <run-id>_ilc-mask07, outputs tagged ml-masked-ilc-mask07
 
 # Apply a trained run to the real Planck sky:
 python3 -m skyclean.ml.pipeline_ml \
@@ -824,7 +847,7 @@ python3 -m skyclean.ml.pipeline_ml \
   --momentum 0.90 \
   --directory /Scratch/cindy/testing/Skyclean/skyclean/data/
 
-  --masked            # the run was trained masked (or --mask-index <K> for a run trained with that mask)
+  --masked            # the run was trained masked (or --mask-index <K> / --residual-mask <K> for a run trained with that mask)
 
 # Apply a run trained on one foreground mixture to the simulated SILC maps of another mixture (same lmax/N/lam/nsamp;
 # realisations FIRST..LAST inclusive, normalisation statistics of --component), e.g. trained on the PySM mixture

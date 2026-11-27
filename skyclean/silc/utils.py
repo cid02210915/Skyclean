@@ -279,12 +279,15 @@ def b_tol_tag(N_directions) -> str:
     return f"btol{b_tol(N_directions):g}"
 
 
-def ml_tag(masked: bool = False, mask_index: int | None = None) -> str:
+def ml_tag(masked: bool = False, mask_index: int | None = None, residual_mask: int | None = None) -> str:
     """
     ML stage tag placed after the ILC mode in the ML-cleaned map names ({mode}_{ml}_...):
-    "ml", "ml-masked" when the model was trained with the masked loss (Planck 2018 common mask), or
-    "ml-masked-mask<KK>" when it was trained with mask KK of masks_fsky_078_to_099 (--mask-index).
+    "ml", "ml-masked" when the model was trained with the masked loss (Planck 2018 common mask),
+    "ml-masked-mask<KK>" when it was trained with mask KK of masks_fsky_078_to_099 (--mask-index), or
+    "ml-masked-ilc-mask<KK>" when it was trained with ILC residual mask KK (--residual-mask).
     """
+    if residual_mask is not None:
+        return f"ml-masked-ilc-mask{int(residual_mask):02d}"
     if mask_index is not None:
         return f"ml-masked-mask{int(mask_index):02d}"
     return "ml-masked" if masked else "ml"
