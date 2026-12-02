@@ -13,7 +13,7 @@ from .file_templates import FileTemplates, pixel_ps_component_name, mixture_tagg
 from .ilc import ProduceSILC  
 from .power_spec import MapAlmConverter, PowerSpectrumTT, PowerSpectrumCrossTT
 from .mixing_matrix_constraint import SpectralVector
-from .custom_s2wav_bandlimits import j_max_silc
+from .custom_s2wav_bandlimits import j_max_silc, BANK_TAG
 from .utils import foreground_tag, ilc_mode, normalise_deproject
 
 
@@ -742,7 +742,7 @@ class Pipeline:
         out_dir = os.path.join(self.directory, "power_spectra")
         os.makedirs(out_dir, exist_ok=True)
 
-        fname = f"Cl_both_{mode}_r{r}_lmax{lmax_}_lam{lam_tag}.npy"
+        fname = f"Cl_both_{mode}_r{r}_lmax{lmax_}_lam{lam_tag}{BANK_TAG}.npy"
         out_path = os.path.join(out_dir, fname)
 
         data = {

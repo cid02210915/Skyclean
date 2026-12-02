@@ -1,6 +1,7 @@
 import os
 
 from .utils import b_tol_tag, FOREGROUND_TOKENS, PYSM_MODELS, foreground_tag
+from .custom_s2wav_bandlimits import BANK_TAG
 
 
 class BtolTemplate(str):
@@ -393,6 +394,11 @@ class FileTemplates():
             self.file_templates[f"processed_pysm_{model}"] = os.path.join(
                 self.output_directories["processed_maps"], f"processed_pysm_{model}_f{{frequency}}_lmax{{lmax}}.npy"
             )
+
+        # wavelet-bank-dependent products (every template with a lam field): add the bank tag after it,
+        # e.g. ..._lam2.0_bank128-150_...; BANK_TAG is empty for the default bank
+        for key, template in self.file_templates.items():
+            self.file_templates[key] = template.replace("_lam{lam}", "_lam{lam}" + BANK_TAG)
 
         # b_tol-dependent products: {btol} is filled from N_directions at .format() time (see BtolTemplate)
         for key in self.BTOL_TAGGED:

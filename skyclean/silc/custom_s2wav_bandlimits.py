@@ -1,4 +1,5 @@
 import math
+import os
 import numpy as np
 
 """
@@ -79,30 +80,51 @@ Patch workflow (terminal)
 #
 # ----------------------------------------------------------------------
 
-ELL_MIN = np.array(
-    [32,  64, 128, 256, 542, 705,
-     916, 1192, 1550, 2115, 2539, 3046],
-    dtype=int,
-)
+# Each bank is one consistent set of (ELL_MIN, ELL_MAX, ELL_PEAK, LAM_LIST).
+# The filters are built from ELL_PEAK + LAM_LIST (SimpleHarmonicWindows); ELL_MIN / ELL_MAX
+# must equal SimpleHarmonicWindows.band_edges(j) for those peaks and lambdas.
+BANKS = {
+    "default": dict(
+        ELL_MIN=[32,  64, 128, 256, 542, 705,
+                 916, 1192, 1550, 2115, 2539, 3046],
+        ELL_MAX=[128, 256, 512, 705, 916, 1192,
+                 1549, 2015, 2539, 3047, 3656, 4253],
+        ELL_PEAK=[64, 128, 256, 512, 705, 917,
+                  1192, 1550, 2015, 2539, 3047, 3600],
+        LAM_LIST=[2.0,  2.0,  2.0, 1.377,
+                  1.3,  1.3,  1.3, 1.3,
+                  1.26005, 1.2001, 1.2, 1.1815],
+    ),
 
-ELL_MAX = np.array(
-    [128, 256, 512, 705, 916, 1192,
-     1549, 2015, 2539, 3047, 3656, 4253],
-    dtype=int,
-)
+    "128-150": dict(
+        ELL_MIN=[32,  64, 150, 256, 542, 705,
+                 916, 1192, 1550, 2115, 2539, 3046],
+        ELL_MAX=[150, 256, 512, 705, 916, 1192,
+                 1549, 2015, 2539, 3047, 3656, 4253],
+        ELL_PEAK=[64, 150, 256, 512, 705, 917,
+                  1192, 1550, 2015, 2539, 3047, 3600],
+        LAM_LIST=[2.0,  2.0,  2.0, 1.377,
+                  1.3,  1.3,  1.3, 1.3,
+                  1.26005, 1.2001, 1.2, 1.1815],
+    ),
+}
 
-ELL_PEAK = np.array(
-            [64, 128, 256, 512, 705, 917,
-             1192, 1550, 2015, 2539, 3047, 3600],
-             dtype=int,
-)
+# The bank in use, chosen per run with the environment variable SKYCLEAN_BANK (e.g.
+# `export SKYCLEAN_BANK=128-150` in a job script). Every consumer (ilc.py, map_tools.py,
+# harmonic_response.py) reads the four names below, and map_tools.py copies ELL_MIN / ELL_MAX
+# into the patched s2wav.samples, so this is the single switch.
+BANK = os.environ.get("SKYCLEAN_BANK", "default")
+if BANK not in BANKS:
+    raise ValueError(f"SKYCLEAN_BANK={BANK!r} is not a known wavelet bank; choose from {list(BANKS)}")
+# Filename tag of the products that depend on the bank (file_templates.py); empty for the
+# default bank, so existing files keep their names.
+BANK_TAG = "" if BANK == "default" else f"_bank{BANK}"
 
-# Per-band dilation factors that go with the band edges above. Defined here so
-# every consumer (ilc.py, map_tools.py, harmonic_response.py) shares one bank
-# instead of re-typing it; see the module docstring for the patch workflow.
-LAM_LIST = [2.0,  2.0,  2.0, 1.377,
-            1.3,  1.3,  1.3, 1.3,
-            1.26005, 1.2001, 1.2, 1.1815]
+ELL_MIN  = np.array(BANKS[BANK]["ELL_MIN"],  dtype=int)
+ELL_MAX  = np.array(BANKS[BANK]["ELL_MAX"],  dtype=int)
+ELL_PEAK = np.array(BANKS[BANK]["ELL_PEAK"], dtype=int)
+# Per-band dilation factors that go with the band edges above.
+LAM_LIST = list(BANKS[BANK]["LAM_LIST"])
 
 # Harmonic support of the scaling window (matches scal_bandlimit_silc -> min(65, L)).
 SCAL_ELL_CUT = 64.0

@@ -11,7 +11,11 @@ import s2fft
 import s2wav
 import s2wav.filters as filters
 from .utils import *
-from .custom_s2wav_bandlimits import ELL_PEAK, LAM_LIST
+from .custom_s2wav_bandlimits import ELL_MIN, ELL_MAX, ELL_PEAK, LAM_LIST
+
+# The patched s2wav.samples holds its own copy of the band edges, which sets the per-band
+# harmonic range of the transforms below; make it follow the bank selected in Skyclean.
+s2wav.samples.ELL_MIN, s2wav.samples.ELL_MAX = ELL_MIN, ELL_MAX
 from .harmonic_response import build_axisym_filter_bank
 from .harmonic_response import SimpleHarmonicWindows
 from .power_spec import PowerSpectrumTT
