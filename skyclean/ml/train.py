@@ -114,6 +114,12 @@ def resolve_checkpoint_target(path: str | Path, epoch: int | None = None) -> tup
     return ckpt_dir, ckpt_file, resolved_epoch
 
 
+def cast_like(template, restored):
+    """Cast every array of a restored checkpoint to the dtype of the matching template leaf, so a checkpoint
+    saved in the other precision (--precision 32 / 64) continues in the precision of the current run."""
+    return jax.tree.map(lambda t, r: np.asarray(r, dtype=np.asarray(t).dtype), template, restored)
+
+
 def _get_physical_id(jax_device_id: int = 0) -> str:
     """Map JAX device ID to physical GPU ID using CUDA_VISIBLE_DEVICES."""
     vis = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -162,7 +168,8 @@ class Train:
                  random_generator: bool = False, eval_every: int = 1, eval_steps: int = -1,
                  prefetch: bool = False, run_id: str | None = None,
                  early_stopping_patience: int = 2, early_stopping_min_delta: float = 1e-3,
-                 filter_type: str | None = "auto", mask_index: int | None = None, residual_mask: int | None = None):
+                 filter_type: str | None = "auto", mask_index: int | None = None, residual_mask: int | None = None,
+                 precision: int = 32):
 
         self.component = component
         self.extract_comp = extract_comp
@@ -216,7 +223,8 @@ class Train:
                                   produce_residuals=False, run_id=self.run_id,
                                   frozen_stats=resume_training,  # a resumed run must keep the statistics its checkpoint saw
                                   mask_index=mask_index,  # mask of the masked loss: None = Planck 2018 common mask
-                                  residual_mask=residual_mask)  # or ILC residual mask K
+                                  residual_mask=residual_mask,  # or ILC residual mask K
+                                  precision=precision)  # 32 or 64: data and network precision (sets jax_enable_x64)
 
         files = FileTemplates(directory)
         self.model_dir = os.path.abspath(os.path.join(files.output_directories["ml_models"], self.run_id))
@@ -324,7 +332,7 @@ class Train:
         for path, expected_epoch in candidates:
             try:
                 with open(path, "rb") as f:
-                    restored = serialization.from_bytes(template, f.read())
+                    restored = cast_like(template, serialization.from_bytes(template, f.read()))
             except Exception as e:
                 raise RuntimeError(f"[Checkpoint] Failed to load resume checkpoint from {path}") from e
             restored_epoch = int(restored["epoch"])
@@ -693,14 +701,14 @@ class Train:
         # mask (pixel loss: weights = quadrature weights * mask; harmonic loss: spectra of the masked maps).
         _, by0 = next(iter(tfds.as_numpy(train_ds.take(1))))
         if not masked:
-            mask_mwss = jnp.ones_like(jnp.asarray(by0[0]), dtype=jnp.float32)
+            mask_mwss = jnp.ones_like(jnp.asarray(by0[0]), dtype=self.dataset.dtype)
             print(f"[Mask] Training WITHOUT mask (shape: {mask_mwss.shape})")
         else:
-            # mask on the MWSS grid as (H, W, 1) float32: bilinear interpolation of the HEALPix mask, values kept in [0, 1]
+            # mask on the MWSS grid as (H, W, 1), in the data precision: bilinear interpolation of the HEALPix mask, values kept in [0, 1]
             L = self.dataset.lmax + 1
             theta, phi = np.meshgrid(s2_samples.thetas(L, "mwss"), s2_samples.phis_equiang(L, "mwss"), indexing="ij")
             mask_mwss = np.clip(hp.get_interp_val(self.dataset.mask_hp(), theta.ravel(), phi.ravel()).reshape(theta.shape), 0.0, 1.0)
-            mask_mwss = jnp.asarray(mask_mwss[..., None].astype(np.float32), dtype=jnp.float32)
+            mask_mwss = jnp.asarray(mask_mwss[..., None].astype(self.dataset.dtype), dtype=self.dataset.dtype)
             if mask_mwss.shape != by0[0].shape:
                 raise ValueError(f"Mask shape {mask_mwss.shape} does not match the target maps {by0[0].shape}.")
             mask_name = "the Planck common mask" if self.dataset.mask_index is None else f"mask {int(self.dataset.mask_index):02d}"

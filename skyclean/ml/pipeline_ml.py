@@ -7,7 +7,7 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # helps OOM/fra
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 import jax
-jax.config.update("jax_enable_x64", False)
+jax.config.update("jax_enable_x64", False)  # --precision 64 switches it on in main()
 jax.config.update("jax_default_matmul_precision", "float32")
 
 print("CUDA_VISIBLE_DEVICES =", os.environ.get("CUDA_VISIBLE_DEVICES"))
@@ -31,6 +31,7 @@ from skyclean.ml.inference import Inference
 from skyclean.ml.data import CMBFreeILC
 from skyclean.silc.file_templates import FileTemplates, register_pixel_ps_component_template, register_mixture_component_template
 from skyclean.silc.utils import ilc_mode, ml_tag
+from skyclean.silc.custom_s2wav_bandlimits import BANK, BANK_TAG
 from skyclean.silc.power_spec import MapAlmConverter, PowerSpectrumCrossTT, PowerSpectrumTT
 from skyclean.silc import HPTools
 import healpy as hp
@@ -156,6 +157,12 @@ def parse_args():
         help="Run folder under ML/models. Required with 'prepare'; if omitted in training, uses timestamp YYYYMMDD_HHMMSS.",
     )
     parser.add_argument("--resume-training", action="store_true")
+    parser.add_argument("--precision", type=int, default=32, choices=[32, 64],
+                        help="Floating-point precision of the network and of its input/target maps (default 32). The "
+                             "map conversions from the SILC / CFN / CMB products always run in double precision; the "
+                             "finished maps are cached as float32 or float64 with _float32 / _float64 in their names. "
+                             "64: the network also runs in double precision (slower, much more GPU memory) and the run "
+                             "id gets _float64 appended.")
     parser.add_argument("--loss-tag", type=str, default=None)
     parser.add_argument("--masked", action="store_true",
                         help="Masked ML: the training loss/accuracy are restricted to the Planck 2018 common CMB "
@@ -259,6 +266,7 @@ def step_prepare_data(args) -> None:
         run_id=args.run_id.strip(),
         mask_index=args.mask_index,
         residual_mask=args.residual_mask,
+        precision=args.precision,
     )
     dataset.produce_residuals()
     print(f"[Prepare] Input/target maps ready for {args.realisations} realisations.")
@@ -301,6 +309,7 @@ def step_train(args) -> str:
         early_stopping_min_delta=args.early_stopping_min_delta,
         mask_index=args.mask_index,
         residual_mask=args.residual_mask,
+        precision=args.precision,
     )
     cfg_path = trainer.save_run_config(vars(args))
     print(f"[train] run_id={trainer.run_id}")
@@ -464,6 +473,7 @@ def generate_spectrum_for_one(args=None, ckpt_dir: str | None = None, mask_hp: n
             run_id=args.run_id,
             masked=args.masked,
             split=args.split,
+            precision=args.precision,
         )
         model = inference.load_model(force_load=True)
         if model is None:
@@ -571,6 +581,7 @@ def step_evaluate(args, ckpt_dir: str | None = None):
         split=args.split,
         mask_index=args.mask_index,
         residual_mask=args.residual_mask,
+        precision=args.precision,
     )
     model = inference.load_model(force_load=True)
     if not model:
@@ -625,6 +636,7 @@ def step_apply(args, ckpt_dir: str | None = None) -> str:
         split=args.split,
         mask_index=args.mask_index,
         residual_mask=args.residual_mask,
+        precision=args.precision,
     )
     model = inference.load_model(force_load=True)
     if not model:
@@ -709,10 +721,9 @@ def resolve_checkpoint_dir(args, model_dir: str) -> str:
 
 def main():
     start_time = time.perf_counter()
-    jax.config.update("jax_enable_x64", False)
-    print(f"JAX 64-bit mode: {jax.config.jax_enable_x64}")
-
     args = parse_args()
+    jax.config.update("jax_enable_x64", args.precision == 64)
+    print(f"JAX 64-bit mode: {jax.config.jax_enable_x64} (--precision {args.precision})")
     steps = parse_mode(args.mode)
     if args.resume_training and "train" not in steps:
         raise ValueError(
@@ -722,6 +733,16 @@ def main():
         raise ValueError(
             "prepare mode requires --run-id: the normalisation statistics are saved in ML/models/<run_id>/."
         )
+    # non-default wavelet bank (SKYCLEAN_BANK): the ILC inputs carry _bank<name>, so the run id does too,
+    # which keeps the model apart from one trained on the default bank with otherwise identical arguments
+    if BANK_TAG and args.run_id.strip() and BANK_TAG not in args.run_id:
+        args.run_id = f"{args.run_id.strip()}{BANK_TAG}"
+        print(f"[Bank] SKYCLEAN_BANK={BANK}: run id {args.run_id}")
+    # double precision: the run id gets _float64, so the normalisation statistics, checkpoints and predictions of a
+    # float64 run never overwrite those of the float32 run with otherwise identical arguments
+    if args.precision == 64 and args.run_id.strip() and "_float64" not in args.run_id:
+        args.run_id = f"{args.run_id.strip()}_float64"
+        print(f"[Precision] --precision 64: run id {args.run_id}")
     if args.mask_index is not None:  # one of the masks_fsky_078_to_099 masks: masked ML, run id tagged with the mask
         if not args.run_id.strip():
             raise ValueError("--mask-index requires --run-id (the suffix _mask<KK> is appended to it).")

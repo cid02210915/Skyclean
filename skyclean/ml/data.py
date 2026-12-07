@@ -19,7 +19,7 @@ tf.config.set_visible_devices([], "GPU")
 
 import jax
 import jax.numpy as jnp
-jax.config.update("jax_enable_x64", False) 
+jax.config.update("jax_enable_x64", False)  # single precision by default; CMBFreeILC(precision=64) switches to double
 
 class CMBFreeILC(): 
     def __init__(self, extract_comp: str, component: str, frequencies: list, realisations: int, lmax: int = 1024, N_directions: int = 1, lam: float = 2.0, 
@@ -28,7 +28,7 @@ class CMBFreeILC():
                  batch_size: int = 32, split: list = [0.8, 0.1, 0.1], directory: str = "data/", random: bool = False,
                  prefetch: bool = False, produce_residuals: bool = True, stats_component: str | None = None,
                  run_id: str | None = None, frozen_stats: bool = False, mask_index: int | None = None,
-                 residual_mask: int | None = None):
+                 residual_mask: int | None = None, precision: int = 32):
         """
         Parameters:
             extract_comp (str): Component to be extracted. e.g. "cmb"
@@ -63,6 +63,11 @@ class CMBFreeILC():
                 mask of <directory>/masks_fsky_078_to_099 (fsky from 0.78 to 0.99).
             residual_mask (int): Use ILC residual mask K instead: the K-th mask (1 = smallest fsky) of this SILC
                 configuration in <directory>/residual_masks_80_20_binary. Not together with mask_index.
+            precision (int): 32 (default) or 64, the floating-point precision of the whole ML side. Sets JAX's
+                jax_enable_x64 accordingly, so the map conversions here and the network built afterwards agree.
+                The HEALPix -> MW -> MWSS conversions of the (float64) SILC / CFN / CMB products always run in double
+                precision; the finished input/target maps are stored in this precision and cached under names
+                ending in _float32 / _float64.
         """ 
         self.frequencies = frequencies
         self.n_channels_in = len(frequencies)
@@ -85,6 +90,11 @@ class CMBFreeILC():
         self.frozen_stats = frozen_stats
         self.mask_index = mask_index
         self.residual_mask = residual_mask
+        if precision not in (32, 64):
+            raise ValueError(f"precision must be 32 or 64, got {precision!r}.")
+        self.precision = int(precision)
+        self.dtype = np.float64 if self.precision == 64 else np.float32
+        jax.config.update("jax_enable_x64", self.precision == 64)
         # Must match the tag ProduceSILC wrote into the ILC filenames.
         self.mode = ilc_mode(deproject=self.deproject, pcilc_eps=pcilc_eps)
 
@@ -194,28 +204,33 @@ class CMBFreeILC():
             ilc_map_mwss = np.load(paths["ilc_mwss"])
         else:
             print(f"Creating residual maps for realisation {realisation}...")
-            # load ilc (already in MW sampling)
-            ilc_synth_path = self._resolve_ilc_synth_path(realisation, frequencies, lam, component=component)
-            ilc_map_mw = np.load(ilc_synth_path)
-            ilc_map_mwss = SamplingConverters.mw_map_2_mwss_map(ilc_map_mw, L=L)
-            # load cmb and convert to MW sampling (simulations only)
-            if has_truth:
-                cmb_map_hp = hp.read_map(self.file_templates["processed_cmb"].format(realisation=realisation, lmax=lmax), dtype=np.float32)
-                cmb_map_mw = SamplingConverters.hp_map_2_mw_map(cmb_map_hp, lmax) # highly expensive? involves s2fft.forwards.
-                cmb_map_mwss = SamplingConverters.mw_map_2_mwss_map(cmb_map_mw, L=L)
-            # load cfn maps across frequencies and convert to MW sampling
-            # ("real" reads the processed_real maps, which have the same beam/unit treatment as a simulated CFN)
-            input_key = "processed_real" if component == "real" else component
-            cfn_maps_hp = [hp.read_map(self.file_templates[input_key].format(frequency=frequency, realisation=realisation, lmax=lmax), dtype=np.float32) for frequency in self.frequencies]
-            cfn_maps_mw = [SamplingConverters.hp_map_2_mw_map(cfn_map_hp, lmax) for cfn_map_hp in cfn_maps_hp]
-            cfn_maps_mwss = [SamplingConverters.mw_map_2_mwss_map(cfn_map_mw, L=L) for cfn_map_mw in cfn_maps_mw]
-            # create foreground estimate and ilc residual
-            foreground_estimate = np.zeros((H, W, self.n_channels_in), dtype=np.float32)
-            ilc_residual = np.zeros((H, W, 1), dtype=np.float32) if has_truth else None
+            # The conversions always run in double precision, also for precision=32: s2fft.inverse in single
+            # precision puts a ~1e-3 error on every map, which is 1% of ILC - CMB at lmax 511. The SILC / CFN / CMB
+            # products are float64 on disk; the differences are taken in double and only the finished maps are cast
+            # to the ML precision (self.dtype).
+            with jax.experimental.enable_x64():
+                # load ilc (already in MW sampling)
+                ilc_synth_path = self._resolve_ilc_synth_path(realisation, frequencies, lam, component=component)
+                ilc_map_mwss = np.asarray(SamplingConverters.mw_map_2_mwss_map(np.load(ilc_synth_path), L=L))
+                # load cmb and convert to MW sampling (simulations only)
+                if has_truth:
+                    cmb_map_hp = hp.read_map(self.file_templates["processed_cmb"].format(realisation=realisation, lmax=lmax), dtype=np.float64)
+                    cmb_map_mw = SamplingConverters.hp_map_2_mw_map(cmb_map_hp, lmax) # highly expensive? involves s2fft.forwards.
+                    cmb_map_mwss = np.asarray(SamplingConverters.mw_map_2_mwss_map(cmb_map_mw, L=L))
+                # load cfn maps across frequencies and convert to MW sampling
+                # ("real" reads the processed_real maps, which have the same beam/unit treatment as a simulated CFN)
+                input_key = "processed_real" if component == "real" else component
+                cfn_maps_hp = [hp.read_map(self.file_templates[input_key].format(frequency=frequency, realisation=realisation, lmax=lmax), dtype=np.float64) for frequency in self.frequencies]
+                cfn_maps_mw = [SamplingConverters.hp_map_2_mw_map(cfn_map_hp, lmax) for cfn_map_hp in cfn_maps_hp]
+                cfn_maps_mwss = [np.asarray(SamplingConverters.mw_map_2_mwss_map(cfn_map_mw, L=L)) for cfn_map_mw in cfn_maps_mw]
+            # create foreground estimate and ilc residual (double-precision differences, cast on assignment)
+            foreground_estimate = np.zeros((H, W, self.n_channels_in), dtype=self.dtype)
+            ilc_residual = np.zeros((H, W, 1), dtype=self.dtype) if has_truth else None
             for i, _ in enumerate(self.frequencies):
                 foreground_estimate[:, :, i] = cfn_maps_mwss[i] - ilc_map_mwss
                 if has_truth:
                     ilc_residual[:, :, 0] = ilc_map_mwss - cmb_map_mwss
+            ilc_map_mwss = ilc_map_mwss.astype(np.complex128 if self.precision == 64 else np.complex64)
             # save the maps (overwrites a stale cache)
             np.save(paths["ilc_mwss"], ilc_map_mwss)
             np.save(paths["foreground_estimate"], foreground_estimate)
@@ -245,7 +260,11 @@ class CMBFreeILC():
         """Paths of the cached model input (foreground_estimate), target (ilc_residual) and ILC map (ilc_mwss)."""
         kw = dict(component=self.component_of(realisation, component), frequencies='_'.join(self.frequencies), realisation=realisation,
                   lmax=self.lmax, N_directions=self.N_directions, lam=self.lam, nsamp=self.nsamp, mode=self.mode)
-        return {key: self.file_templates[key].format(**kw) for key in ("foreground_estimate", "ilc_residual", "ilc_mwss")}
+        # _float32 / _float64 in the name: the precision the maps are stored in. Untagged files are the older float32
+        # maps built with single-precision transforms; they are left alone and no longer read.
+        tag = f"_float{self.precision}"
+        return {key: self.file_templates[key].format(**kw).replace(".npy", f"{tag}.npy")
+                for key in ("foreground_estimate", "ilc_residual", "ilc_mwss")}
 
     def _residual_inputs(self, realisation: int, component: str | None = None) -> list:
         """Files the cached maps are built from: the ilc_synth map, the input frequency maps and (simulations) processed_cmb."""
@@ -347,12 +366,12 @@ class CMBFreeILC():
         for realisation in indices:
             if random:
                 F, R = self.create_random_mwss_maps(realisation)
-                yield F, R
+                yield F.astype(self.dtype), R.astype(self.dtype)
             else:
                 F, R, _ = self.create_residual_mwss_maps(realisation)
                 # Apply signed-log transform + z-score normalization + cast
-                F = self.transform(F).astype(np.float32)
-                R = self.transform(R).astype(np.float32)
+                F = self.transform(F).astype(self.dtype)
+                R = self.transform(R).astype(self.dtype)
                 yield F, R
 
     def _make_dataset(self, indices, random, drop_remainder: bool):
@@ -365,9 +384,10 @@ class CMBFreeILC():
         Returns:
             tf.data.Dataset: A tf dataset containing the processed data.
         """
+        tf_dtype = tf.float64 if self.precision == 64 else tf.float32
         signature = (
-            tf.TensorSpec((self.H, self.W, len(self.frequencies)), tf.float32),
-            tf.TensorSpec((self.H, self.W, 1), tf.float32),
+            tf.TensorSpec((self.H, self.W, len(self.frequencies)), tf_dtype),
+            tf.TensorSpec((self.H, self.W, 1), tf_dtype),
         ) # tell the generator the type of data it will yield
         ds = tf.data.Dataset.from_generator(
             lambda: self._data_generator(indices, random=random),

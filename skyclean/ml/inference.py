@@ -18,7 +18,7 @@ from flax import nnx, serialization
 from .model import S2_UNET
 from skyclean.silc.utils import ilc_mode, ml_tag
 from .data import CMBFreeILC
-from .train import resolve_checkpoint_target, resolve_filter_type
+from .train import resolve_checkpoint_target, resolve_filter_type, cast_like
 from skyclean.silc.file_templates import FileTemplates, register_pixel_ps_component_template, register_mixture_component_template
 from skyclean.silc import SamplingConverters, HPTools
 from skyclean.silc.power_spec import MapAlmConverter, PowerSpectrumTT
@@ -36,7 +36,8 @@ class Inference:
                  momentum: float = 0.9, nsamp: int = 1200, deproject: list | None = None,
                  pcilc_eps: float | None = None,
                  run_id: str | None = None, filter_type: str | None = "auto", masked: bool = False,
-                 split: list | None = None, mask_index: int | None = None, residual_mask: int | None = None):
+                 split: list | None = None, mask_index: int | None = None, residual_mask: int | None = None,
+                 precision: int = 32):
         """masked: the model was trained with the masked loss (--masked); its outputs are named ml-masked.
         mask_index: mask of that loss, None = Planck 2018 common mask, 1..30 = that mask of masks_fsky_078_to_099
         (implies masked; outputs are named ml-masked-mask<KK>).
@@ -105,6 +106,7 @@ class Inference:
             frozen_stats=True,  # predictions must be de-normalised with the statistics the model was trained on
             mask_index=self.mask_index,
             residual_mask=self.residual_mask,
+            precision=precision,  # 32 or 64: data and network precision (sets jax_enable_x64)
             **({} if split is None else {"split": split}),
         )
 
@@ -149,7 +151,7 @@ class Inference:
             "opt": {},
             "epoch": 0
         }
-        restored_dict = serialization.from_bytes(template, bytes_data)
+        restored_dict = cast_like(template, serialization.from_bytes(template, bytes_data))
         #restored_state = restored_dict["model"]
         nnx.replace_by_pure_dict(empty_state, restored_dict["model"])
 
@@ -233,7 +235,7 @@ class Inference:
             print("Loaded model.")
 
         F, R, ilc_mwss = self.data_handler.create_residual_mwss_maps(realisation, component=component)
-        F_norm = self.data_handler.transform(F).astype(np.float32)
+        F_norm = self.data_handler.transform(F).astype(self.data_handler.dtype)
         F_norm = jnp.expand_dims(F_norm, axis=0)
 
         R_pred_norm = self.model(F_norm)
@@ -369,11 +371,11 @@ class Inference:
             raise ValueError(f"Unexpected shape for R: {R.shape}")
 
         if masked_spectra:
-            # mask on the MWSS grid as (H, W, 1) float32: bilinear interpolation of the HEALPix mask, values kept in [0, 1]
+            # mask on the MWSS grid as (H, W, 1), in the data precision: bilinear interpolation of the HEALPix mask, values kept in [0, 1]
             L = self.data_handler.lmax + 1
             theta, phi = np.meshgrid(s2_samples.thetas(L, "mwss"), s2_samples.phis_equiang(L, "mwss"), indexing="ij")
             mask = np.clip(hp.get_interp_val(self.data_handler.mask_hp(), theta.ravel(), phi.ravel()).reshape(theta.shape), 0.0, 1.0)
-            mask = mask[..., None].astype(np.float32)
+            mask = mask[..., None].astype(self.data_handler.dtype)
             mask = np.asarray(mask)
             if mask.ndim == 3 and mask.shape[-1] == 1:
                 mask = mask[..., 0]
@@ -420,12 +422,12 @@ class Inference:
                                  (self.data_handler.H, self.data_handler.W))
         if masked_spectra:
             # mask loaded once for all realisations: bilinear interpolation of the HEALPix mask onto the MWSS grid
-            # (H, W, 1) float32, values kept in [0, 1]
+            # (H, W, 1) in the data precision, values kept in [0, 1]
             L = self.data_handler.lmax + 1
             mask_hp = self.data_handler.mask_hp()
             theta, phi = np.meshgrid(s2_samples.thetas(L, "mwss"), s2_samples.phis_equiang(L, "mwss"), indexing="ij")
             mask = np.clip(hp.get_interp_val(mask_hp, theta.ravel(), phi.ravel()).reshape(theta.shape), 0.0, 1.0)
-            mask = np.asarray(mask[..., None].astype(np.float32))[..., 0]
+            mask = np.asarray(mask[..., None].astype(self.data_handler.dtype))[..., 0]
 
         def _moments(x):
             """Area-weighted skewness and excess kurtosis over the MWSS grid (weights = ring area x mask, as for the MSE)."""
