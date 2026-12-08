@@ -107,6 +107,18 @@ BANKS = {
                   1.3,  1.3,  1.3, 1.3,
                   1.26005, 1.2001, 1.2, 1.1815],
     ),
+
+    # s2wav's own dyadic bank (s2wav defaults: lambda = 2, J_min = 0). For this bank the filters are
+    # not rebuilt from ELL_PEAK + LAM_LIST: build_s2wav_filters takes them from the s2wav package
+    # itself (s2wav.filters.filters_directional_vectorised). Band j peaks at 2^j and is non-zero only
+    # for 2^(j-1) < ell < 2^(j+1); the scaling function holds ell = 0 alone. ELL_MIN / ELL_MAX are
+    # s2wav's own L0_j and wav_j_bandlimit - 1.
+    "s2wav": dict(
+        ELL_MIN=[1] + [2 ** (j - 1) for j in range(1, 13)],
+        ELL_MAX=[3] + [2 ** (j + 1) - 1 for j in range(1, 13)],
+        ELL_PEAK=[2 ** j for j in range(13)],
+        LAM_LIST=[2.0] * 13,
+    ),
 }
 
 # The bank in use, chosen per run with the environment variable SKYCLEAN_BANK (e.g.

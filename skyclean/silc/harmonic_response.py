@@ -4,7 +4,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from .custom_s2wav_bandlimits import j_max_silc
+from .custom_s2wav_bandlimits import j_max_silc, BANK
 import s2wav.filters as filters
 
 class AxisymmetricGenerators:
@@ -645,6 +645,17 @@ class SimpleHarmonicWindows:
             * s_elm[None, :, :]
         ).astype(np.complex128)
 
+        if BANK == "s2wav":
+            # s2wav bank: use the filters of the s2wav package itself (its GitHub filter code,
+            # lambda = 2, J_min = 0) in place of the windows rebuilt above.
+            wav_jln, scal_l = filters.filters_directional_vectorised(L, N_directions, 0, 2.0)
+            wav_jln = wav_jln.astype(np.complex128)
+            if wav_jln.shape[0] != len(js):
+                raise RuntimeError(
+                    f"s2wav built {wav_jln.shape[0]} wavelet bands, the s2wav bank table has {len(js)} at L={L}: "
+                    "import skyclean.silc.map_tools first (it copies the bank's band table into s2wav.samples)."
+                )
+
         # ============================================================
         # Full Eq.(30) check
         # ============================================================
@@ -653,7 +664,7 @@ class SimpleHarmonicWindows:
             w_scal * np.abs(scal_l)**2
             + w_wav * np.sum(np.abs(wav_jln)**2, axis=(0, 2))
         )
-        r'''
+        
         # Plot directional weights |ζ_{ell,m}|² against m
         ell_plot = max(
             1,
@@ -721,6 +732,7 @@ class SimpleHarmonicWindows:
 
         plt.grid(alpha=0.5)
         plt.tight_layout()
+        plt.savefig("directional_admissibility.png")
         plt.show()
-        '''
+        
         return jnp.array(wav_jln), jnp.array(scal_l.astype(np.complex128))
