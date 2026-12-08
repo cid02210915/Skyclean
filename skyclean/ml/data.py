@@ -189,7 +189,7 @@ class CMBFreeILC():
         Returns:
             foreground_estimate (np.ndarray): F(i) = CFN(i) - ILC where i is the frequency component (hence have N_freq input channels) of shape (H, W, N_freq)
             ilc_residual (np.ndarray): ILC - CMB of shape (H, W, 1). 
-            ilc_map_mwss (np.ndarray): ILC map in MWSS sampling of shape (H, W, 1) (useful for when applying the model).
+            ilc_map_mwss (np.ndarray): ILC map in MWSS sampling, real, of shape (H, W) (useful for when applying the model).
         """
         H, W, lmax, lam = self.H, self.W, self.lmax, self.lam
         L = lmax + 1
@@ -201,7 +201,7 @@ class CMBFreeILC():
         if self._residual_cache_ok(realisation, component):
             foreground_estimate = np.load(paths["foreground_estimate"])
             ilc_residual = np.load(paths["ilc_residual"]) if has_truth else None
-            ilc_map_mwss = np.load(paths["ilc_mwss"])
+            ilc_map_mwss = np.real(np.load(paths["ilc_mwss"]))  # caches written before 2026-12-08 are complex (imaginary part zero)
         else:
             print(f"Creating residual maps for realisation {realisation}...")
             # The conversions always run in double precision, also for precision=32: s2fft.inverse in single
@@ -230,7 +230,8 @@ class CMBFreeILC():
                 foreground_estimate[:, :, i] = cfn_maps_mwss[i] - ilc_map_mwss
                 if has_truth:
                     ilc_residual[:, :, 0] = ilc_map_mwss - cmb_map_mwss
-            ilc_map_mwss = ilc_map_mwss.astype(np.complex128 if self.precision == 64 else np.complex64)
+            # stored real like the input and target: the MW -> MWSS resampling returns complex with a zero imaginary part
+            ilc_map_mwss = np.real(ilc_map_mwss).astype(self.dtype)
             # save the maps (overwrites a stale cache)
             np.save(paths["ilc_mwss"], ilc_map_mwss)
             np.save(paths["foreground_estimate"], foreground_estimate)
@@ -259,12 +260,10 @@ class CMBFreeILC():
     def _residual_paths(self, realisation: int, component: str | None = None) -> dict:
         """Paths of the cached model input (foreground_estimate), target (ilc_residual) and ILC map (ilc_mwss)."""
         kw = dict(component=self.component_of(realisation, component), frequencies='_'.join(self.frequencies), realisation=realisation,
-                  lmax=self.lmax, N_directions=self.N_directions, lam=self.lam, nsamp=self.nsamp, mode=self.mode)
-        # _float32 / _float64 in the name: the precision the maps are stored in. Untagged files are the older float32
-        # maps built with single-precision transforms; they are left alone and no longer read.
-        tag = f"_float{self.precision}"
-        return {key: self.file_templates[key].format(**kw).replace(".npy", f"{tag}.npy")
-                for key in ("foreground_estimate", "ilc_residual", "ilc_mwss")}
+                  lmax=self.lmax, N_directions=self.N_directions, lam=self.lam, nsamp=self.nsamp, mode=self.mode,
+                  precision=self.precision)
+        # the templates end in _float{precision}: the precision the maps are stored in. Untagged files are the older (with inprecise s2fft transform)
+        return {key: self.file_templates[key].format(**kw) for key in ("foreground_estimate", "ilc_residual", "ilc_mwss")}
 
     def _residual_inputs(self, realisation: int, component: str | None = None) -> list:
         """Files the cached maps are built from: the ilc_synth map, the input frequency maps and (simulations) processed_cmb."""

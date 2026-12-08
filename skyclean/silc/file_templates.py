@@ -363,9 +363,10 @@ class FileTemplates():
 
 
         # ---------------- ML ----------------
-        "foreground_estimate": os.path.join(self.output_directories["ml_maps"], "foreground_estimate_{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}.npy"),
-        "ilc_residual":       os.path.join(self.output_directories["ml_maps"], "ilc_residual_from-{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}.npy"),
-        "ilc_mwss":           os.path.join(self.output_directories["ml_maps"], "ilc_mwss_from-{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}.npy"),
+        # network input / target / ILC map on the MWSS grid; _float{precision} (32 or 64) is the precision they are stored in
+        "foreground_estimate": os.path.join(self.output_directories["ml_maps"], "foreground_estimate_{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}_float{precision}.npy"),
+        "ilc_residual":       os.path.join(self.output_directories["ml_maps"], "ilc_residual_from-{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}_float{precision}.npy"),
+        "ilc_mwss":           os.path.join(self.output_directories["ml_maps"], "ilc_mwss_from-{component}_f{frequencies}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}_float{precision}.npy"),
         # train-split normalisation statistics (signed-log mean/std of F and R), fitted once by CMBFreeILC.find_dataset_mean_std;
         # stored in the model run folder ML/models/<run_id>/ next to the checkpoints they belong to
         "ml_norm_stats":      os.path.join(self.output_directories["ml_models"], "{run_id}", "norm_stats_{component}_f{frequencies}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}_ntrain{n_train}.npz"),
