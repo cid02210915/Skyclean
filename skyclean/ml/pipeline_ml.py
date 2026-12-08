@@ -26,7 +26,7 @@ import glob
 import tensorflow as tf
 tf.config.set_visible_devices([], "GPU")
 
-from skyclean.ml.train import Train, resolve_checkpoint_target
+from skyclean.ml.train import Train, resolve_checkpoint_target, resolve_filter_type
 from skyclean.ml.inference import Inference
 from skyclean.ml.data import CMBFreeILC
 from skyclean.silc.file_templates import FileTemplates, register_pixel_ps_component_template, register_mixture_component_template
@@ -141,7 +141,8 @@ def parse_args():
                         choices=["auto", "axisymmetric", "directional", "square"],
                         help="DISCO filter type for S2_UNET conv blocks. 'auto' (default) follows "
                              "--N-directions: axisymmetric when it is 1, directional otherwise. "
-                             "Changing this changes the weight structure; use a fresh --run-id.")
+                             "The filter in use ('auto' resolved to axisymmetric or directional) is appended to the "
+                             "run id as _<filter-type>, unless the run id already contains it.")
 
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")
     parser.add_argument("--random", dest="random", action="store_true",
@@ -161,8 +162,8 @@ def parse_args():
                         help="Floating-point precision of the network and of its input/target maps (default 32). The "
                              "map conversions from the SILC / CFN / CMB products always run in double precision; the "
                              "finished maps are cached as float32 or float64 with _float32 / _float64 in their names. "
-                             "64: the network also runs in double precision (slower, much more GPU memory) and the run "
-                             "id gets _float64 appended.")
+                             "64: the network also runs in double precision (slower, much more GPU memory). The run id "
+                             "always gets _float32 / _float64 appended (unless it already contains it).")
     parser.add_argument("--loss-tag", type=str, default=None)
     parser.add_argument("--masked", action="store_true",
                         help="Masked ML: the training loss/accuracy are restricted to the Planck 2018 common CMB "
@@ -733,23 +734,29 @@ def main():
         raise ValueError(
             "prepare mode requires --run-id: the normalisation statistics are saved in ML/models/<run_id>/."
         )
-    # non-default wavelet bank (SKYCLEAN_BANK): the ILC inputs carry _bank<name>, so the run id does too,
-    # which keeps the model apart from one trained on the default bank with otherwise identical arguments
+    # filter for DISCO in run-id
+    filter_tag = f"_{resolve_filter_type(args.filter_type, args.N_directions)}"
+    if args.run_id.strip() and filter_tag not in args.run_id:
+        args.run_id = f"{args.run_id.strip()}{filter_tag}"
+        print(f"[Filter] --filter-type {args.filter_type}, N_directions {args.N_directions}: run id {args.run_id}")
+    # when SILC wavelet bank is different from default
     if BANK_TAG and args.run_id.strip() and BANK_TAG not in args.run_id:
         args.run_id = f"{args.run_id.strip()}{BANK_TAG}"
         print(f"[Bank] SKYCLEAN_BANK={BANK}: run id {args.run_id}")
-    # double precision: the run id gets _float64, so the normalisation statistics, checkpoints and predictions of a
-    # float64 run never overwrite those of the float32 run with otherwise identical arguments
-    if args.precision == 64 and args.run_id.strip() and "_float64" not in args.run_id:
-        args.run_id = f"{args.run_id.strip()}_float64"
-        print(f"[Precision] --precision 64: run id {args.run_id}")
-    if args.mask_index is not None:  # one of the masks_fsky_078_to_099 masks: masked ML, run id tagged with the mask
+    # use of float32 or float64 in run-id
+    precision_tag = f"_float{args.precision}"
+    if args.run_id.strip() and precision_tag not in args.run_id:
+        args.run_id = f"{args.run_id.strip()}{precision_tag}"
+        print(f"[Precision] --precision {args.precision}: run id {args.run_id}")
+    # index for fsky mask (created by 4 Planck methods), masks_fsky_078_to_099, as _mask<KK> in run-id
+    if args.mask_index is not None:
         if not args.run_id.strip():
             raise ValueError("--mask-index requires --run-id (the suffix _mask<KK> is appended to it).")
         args.masked = True
         args.run_id = f"{args.run_id.strip()}_mask{args.mask_index:02d}"
         print(f"[Mask] --mask-index {args.mask_index}: masked ML with mask {args.mask_index:02d}, run id {args.run_id}")
-    if args.residual_mask is not None:  # an ILC residual mask: masked ML, run id tagged with the mask
+    # ILC residual mask in run-id
+    if args.residual_mask is not None:
         if args.mask_index is not None:
             raise ValueError("--residual-mask and --mask-index select different mask sets; pass only one.")
         if not args.run_id.strip():
