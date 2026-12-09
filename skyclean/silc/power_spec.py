@@ -43,13 +43,13 @@ class MapAlmConverter:
             N_directions=N_directions, nsamp=nsamp, deproject=deproject, mode=mode,
         )
 
-        print(
-        f"[DEBUG to_alm] source={source} component={component} extract_comp={extract_comp} "
-        f"deproject={deproject} lmax={lmax} lam={lam} nsamp={nsamp} "
-        f"freq={frequency} freqs={frequencies}\n"
-        f"              -> path={path}\n"
-        f"              -> exists={os.path.exists(path)}"
-        )
+        #print(
+        #f"[DEBUG to_alm] source={source} component={component} extract_comp={extract_comp} "
+        #f"deproject={deproject} lmax={lmax} lam={lam} nsamp={nsamp} "
+        #f"freq={frequency} freqs={frequencies}\n"
+        #f"              -> path={path}\n"
+        #f"              -> exists={os.path.exists(path)}"
+        #)
 
         # 2) Load the map from disk
         arr = self._load_map(path, field=field)
