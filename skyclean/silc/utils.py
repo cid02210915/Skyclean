@@ -177,6 +177,33 @@ def pysm_model(comp) -> str | None:
     return model
 
 
+# Varied PySM foreground set: "pysm" in --components, products tagged cfn-pysm. Each realisation takes one
+# (a1, f1, s, d) combination in order. First every s0-s7 x d0-d12 with the r00000 map of d2 / d3 (dust cycling fastest):
+#   r0 a1 f1 s0 d0, r1 a1 f1 s0 d1, ..., r12 a1 f1 s0 d12, r13 a1 f1 s1 d0, ..., r103 a1 f1 s7 d12
+# then the other realisations of d2 and d3 (PySM_d2_030GHz_r00001_..., up to PYSM_SET_N_DUST_REALISATIONS - 1):
+#   r104 a1 f1 s0 d2 (r00001), ..., r118 a1 f1 s0 d2 (r00015), r119 a1 f1 s0 d3 (r00001), ..., r134 a1 f1 s1 d2 (r00001), ...
+PYSM_SET = "pysm"
+PYSM_SET_SYNC = tuple(f"s{i}" for i in range(8))
+PYSM_SET_N_DUST_REALISATIONS = 16
+PYSM_SETS = tuple(
+    [(sync, f"d{i}", 0) for sync in PYSM_SET_SYNC for i in range(13)]
+    + [(sync, dust, k) for sync in PYSM_SET_SYNC for dust in ("d2", "d3") for k in range(1, PYSM_SET_N_DUST_REALISATIONS)]
+)  # (sync model, dust model, dust realisation) of each realisation: 104 + 240 = 344 sets
+
+
+def pysm_set(realisation: int):
+    """
+    Foreground set of the varied PySM mixture ("pysm") for one realisation: (component keys, dust realisation), e.g.
+    pysm_set(105) -> (["pysm_a1", "pysm_f1", "pysm_s0", "pysm_d2"], 2). The dust realisation selects the d2 / d3 map
+    and is 0 for every other dust model.
+    """
+    if not 0 <= int(realisation) < len(PYSM_SETS):
+        raise ValueError(f"The varied PySM set has {len(PYSM_SETS)} combinations (realisations 0-{len(PYSM_SETS) - 1}); "
+                         f"got realisation {realisation}.")
+    sync, dust, dust_realisation = PYSM_SETS[int(realisation)]
+    return ["pysm_a1", "pysm_f1", f"pysm_{sync}", f"pysm_{dust}"], dust_realisation
+
+
 # Foreground mixture of the CFN-type products. The plain "cfn" name stands for the full FFP10 set below (the job
 # scripts' --components list minus cmb/noise, also what --components all expands to); any other mixture is tagged with
 # its sorted foreground tokens (see foreground_tag).
@@ -186,7 +213,7 @@ FFP10_TOKENS = {"freefree": "ff"}   # filename tokens that differ from the compo
 FFP10_FULL_TOKEN = "ffp10"          # stands for the whole FFP10_FOREGROUNDS set in a tag
 NO_FOREGROUND_TOKEN = "none"        # cmb + noise only
 NON_FOREGROUND_COMPONENTS = ("cmb", "noise", "extra_feature", "all", "real", "total", "mask")
-FOREGROUND_TOKENS = PYSM_MODELS + tuple(FFP10_TOKENS.get(c, c) for c in FFP10_FOREGROUNDS) + (FFP10_FULL_TOKEN, NO_FOREGROUND_TOKEN)
+FOREGROUND_TOKENS = PYSM_MODELS + tuple(FFP10_TOKENS.get(c, c) for c in FFP10_FOREGROUNDS) + (FFP10_FULL_TOKEN, NO_FOREGROUND_TOKEN, PYSM_SET)
 
 
 def foreground_token(comp) -> str | None:
@@ -198,13 +225,15 @@ def foreground_token(comp) -> str | None:
     comp = str(comp)
     if comp in NON_FOREGROUND_COMPONENTS:
         return None
+    if comp == PYSM_SET:
+        return PYSM_SET  # the varied PySM set: cfn-pysm
     model = pysm_model(comp)
     if model is not None:
         return model
     if comp in FFP10_FOREGROUNDS:
         return FFP10_TOKENS.get(comp, comp)
     raise ValueError(
-        f"Unknown component '{comp}': expected cmb, noise, extra_feature, all, pysm_<model> or one of {list(FFP10_FOREGROUNDS)}."
+        f"Unknown component '{comp}': expected cmb, noise, extra_feature, all, pysm, pysm_<model> or one of {list(FFP10_FOREGROUNDS)}."
     )
 
 

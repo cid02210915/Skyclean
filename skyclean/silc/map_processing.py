@@ -4,7 +4,7 @@ import healpy as hp
 import matplotlib.pyplot as plt
 from .file_templates import (FileTemplates, CFN_PRODUCT_KEYS, pixel_ps_component_name, mixture_tagged_component,
                              register_pixel_ps_component_template, register_mixture_component_template)
-from .utils import FFP10_FOREGROUNDS, foreground_tag, pysm_model
+from .utils import FFP10_FOREGROUNDS, PYSM_SET, foreground_tag, pysm_model, pysm_set
 from .map_tools import *
 from .add_point_source import (CircularPSInjector, PixelPSInjector, PointSource, measure_source_values)
 
@@ -262,6 +262,12 @@ class ProcessMaps():
             print(f"Loading all components for CFN creation: {components}")
         else: 
             components = self.components
+
+        # varied PySM set: this realisation's (a1, f1, s, d) models and its d2 / d3 dust realisation (0 otherwise)
+        pysm_realisation = 0
+        if PYSM_SET in components:
+            pysm_components, pysm_realisation = pysm_set(realisation)
+            components = [c for c in components if c != PYSM_SET] + pysm_components
         
         for comp in components:
          
@@ -272,7 +278,7 @@ class ProcessMaps():
                 processed_comp = "processed_" + comp
 
             output_path = self.file_templates[processed_comp].format(
-                frequency=frequency, realisation=realisation, lmax=desired_lmax
+                frequency=frequency, realisation=realisation, lmax=desired_lmax, pysm_realisation=pysm_realisation
             )
     
             reuse_processed = os.path.exists(output_path) and self.overwrite is False
@@ -315,8 +321,8 @@ class ProcessMaps():
                         frequency=frequency, realisation=realisation
                     )
                 elif comp != "extra_feature":
-                    filepath = self.file_templates[comp].format(frequency=frequency, realisation=realisation
-                    )
+                    filepath = self.file_templates[comp].format(frequency=frequency, realisation=realisation,
+                                                                pysm_realisation=pysm_realisation)
     
                 if comp != "extra_feature":
                     hp_map = self._repair_and_read_map(filepath, comp=comp, frequency=frequency, realisation=realisation)

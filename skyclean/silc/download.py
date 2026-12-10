@@ -290,7 +290,7 @@ class DownloadData():
 
         else:
             for component in self.components:
-                if component == "cmb" or component == "noise" or component == "extra_feature" or pysm_model(component) is not None:
+                if component in ("cmb", "noise", "extra_feature", PYSM_SET) or pysm_model(component) is not None:
                     continue  # PySM maps are generated locally with pysm3, not downloaded
                 else:
                     for frequency in self.frequencies:

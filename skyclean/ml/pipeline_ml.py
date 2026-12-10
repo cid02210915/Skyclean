@@ -30,7 +30,7 @@ from skyclean.ml.train import Train, resolve_checkpoint_target, resolve_filter_t
 from skyclean.ml.inference import Inference
 from skyclean.ml.data import CMBFreeILC
 from skyclean.silc.file_templates import FileTemplates, register_pixel_ps_component_template, register_mixture_component_template
-from skyclean.silc.utils import ilc_mode, ml_tag
+from skyclean.silc.utils import ilc_mode, ml_tag, PYSM_SET
 from skyclean.silc.custom_s2wav_bandlimits import BANK, BANK_TAG
 from skyclean.silc.power_spec import MapAlmConverter, PowerSpectrumCrossTT, PowerSpectrumTT
 from skyclean.silc import HPTools
@@ -614,8 +614,11 @@ def step_evaluate(args, ckpt_dir: str | None = None):
     for r in test_ids:
         groups.setdefault(inference.data_handler.component_of(r), []).append(r)
     for component, ids in groups.items():
-        print(f"[Evaluate] Predicting the {len(ids)} test realisations r{ids[0]:04d}-r{ids[-1]:04d} of '{component}'...")
-        apply_to_realisations(args, inference, component, ids)
+        # the varied PySM set (cfn-pysm) has a random test split, not a range: its combined npz is named rtest<count>
+        label = f"rtest{len(ids)}" if str(component).partition("-")[2] == PYSM_SET else None
+        print(f"[Evaluate] Predicting the {len(ids)} test realisations "
+              + (f"(random split, {label})" if label else f"r{ids[0]:04d}-r{ids[-1]:04d}") + f" of '{component}'...")
+        apply_to_realisations(args, inference, component, ids, label=label)
     return test_ids
 
 
@@ -693,13 +696,14 @@ def step_apply_simulations(args, inference: Inference, component: str) -> str:
     return apply_to_realisations(args, inference, component, list(range(first, last + 1)))
 
 
-def apply_to_realisations(args, inference: Inference, component: str, realisations: list) -> str:
+def apply_to_realisations(args, inference: Inference, component: str, realisations: list, label: str | None = None) -> str:
     """
     Run the loaded model on the given realisations of `component` (the training mixture for the test split, another
     mixture for --eval-component, "real" for the observed sky). Per realisation Inference.predict_and_visualise_real_sky
     saves, under <directory>/ML/cmb_prediction/<run_id>/ilc_ml_maps/checkpoint_<epoch>/ with the from-<component> tag,
     the cleaned CMB map (MW .npy) and the ILC / ILC + ML / difference figure. The alm of all realisations are then
-    saved next to them (<stem> = the map name with r<FIRST>-<LAST>; it carries ml-masked-mask<KK> with --mask-index,
+    saved next to them (<stem> = the map name with r<FIRST>-<LAST>, or with `label` in its place when given: the
+    random test split of cfn-pysm is not a range, so it is named rtest<count>; it carries ml-masked-mask<KK> with --mask-index,
     ml-masked-ilc-mask<KK> with --residual-mask):
       <stem>_alm_fullsky.npz : always. alm_processed_cmb, alm_ilc, alm_ilc_ml of shape (n_realisations, n_alm),
                                complex128, K, healpy ordering (no alm_processed_cmb for the observed sky);
@@ -719,8 +723,8 @@ def apply_to_realisations(args, inference: Inference, component: str, realisatio
                 alms[kind].setdefault(name, []).append(alm)
 
     stem = os.path.splitext(out["save_path"])[0]
-    if first != last:
-        stem = stem.replace(f"_r{realisations[-1]:04d}_", f"_r{first:04d}-{last:04d}_", 1)
+    if label or first != last:
+        stem = stem.replace(f"_r{realisations[-1]:04d}_", f"_{label or f'r{first:04d}-{last:04d}'}_", 1)
     info = {"realisations": np.asarray(realisations, dtype=int), "component": component, "stats_component": args.component,
             "checkpoint": int(inference.loaded_checkpoint_epoch), "lmax": int(args.lmax)}
     mask_info = out["mask_info"]  # empty for an unmasked run

@@ -10,7 +10,7 @@ from s2fft.sampling import s2_samples
 from s2fft.utils import quadrature
 
 from skyclean.silc import utils, HPTools, MWTools, SamplingConverters, FileTemplates
-from skyclean.silc.utils import ilc_mode, normalise_deproject
+from skyclean.silc.utils import ilc_mode, normalise_deproject, PYSM_SET, pysm_set
 from skyclean.silc.file_templates import register_pixel_ps_component_template, register_mixture_component_template
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")  # Reduce TF/XLA log noise.
 
@@ -133,19 +133,25 @@ class CMBFreeILC():
         block = max(1, self.realisations // len(parts))
         return parts[min(int(realisation) // block, len(parts) - 1)]
 
-    def _split_indices(self):
+    def _split_indices(self, PYSM_SPLIT_SEED = 0):  # fixed seed of the random train/validation/test split of the varied PySM set (cfn-pysm)
         """Return deterministic train/validation/test indices for the configured split. For a mixed tag "A+B" the
-        split is applied inside every part's block of realisations, so each split holds the same share of every part."""
+        split is applied inside every part's block of realisations, so each split holds the same share of every part.
+        The realisations of the varied PySM set (cfn-pysm) are ordered by foreground model, so they are drawn at random
+        instead of in order (fixed seed PYSM_SPLIT_SEED: every stage gets the same split); each split is returned in
+        ascending realisation order."""
         n_parts = len(self.components)
         block = self.realisations // n_parts
         train, val, test = [], [], []
         for k in range(n_parts):
             idx = np.arange(k * block, (k + 1) * block if k < n_parts - 1 else self.realisations)
+            name = self.components[k] if n_parts > 1 else self.stats_component  # the training product of this block
+            if str(name).partition("-")[2] == PYSM_SET:  # varied PySM set (cfn-pysm)
+                idx = np.random.default_rng(PYSM_SPLIT_SEED).permutation(idx)
             n_train = int(self.split[0] * len(idx))
             n_val = int(self.split[1] * len(idx))
-            train.append(idx[:n_train])
-            val.append(idx[n_train:n_train + n_val])
-            test.append(idx[n_train + n_val:])
+            train.append(np.sort(idx[:n_train]))
+            val.append(np.sort(idx[n_train:n_train + n_val]))
+            test.append(np.sort(idx[n_train + n_val:]))
         return np.concatenate(train), np.concatenate(val), np.concatenate(test)
 
     def get_split_indices(self):
@@ -552,7 +558,27 @@ class CMBFreeILC():
         np.savez(path, signed_log_F_mean=np.asarray(signed_log_F_mean, dtype=np.float64), signed_log_R_mean=np.asarray(signed_log_R_mean, dtype=np.float64),
                  signed_log_F_std=np.asarray(signed_log_F_std, dtype=np.float64), signed_log_R_std=np.asarray(signed_log_R_std, dtype=np.float64),
                  train_indices=np.asarray(train_idx, dtype=int), a=np.float64(self.a))
+        self.save_pysm_split(os.path.splitext(path)[0] + "_split.csv")
         return path
+
+    def save_pysm_split(self, path: str) -> None:
+        """Varied PySM set (cfn-pysm) only: write the realisations of every split with their foreground set
+        (utils.pysm_set) to a csv next to the normalization statistics fitted on that training split."""
+        names = [self.stats_component] if len(self.components) == 1 else self.components
+        if not any(str(name).partition("-")[2] == PYSM_SET for name in names):
+            return
+        rows = ["split,realisation,component,a,f,s,d,dust_realisation"]
+        for split, indices in self.get_split_indices().items():
+            for realisation in indices:
+                component = self.component_of(int(realisation), "+".join(names))
+                models = [""] * 5
+                if component.partition("-")[2] == PYSM_SET:
+                    keys, dust_realisation = pysm_set(int(realisation))
+                    models = [key[len("pysm_"):] for key in keys] + [f"r{dust_realisation:05d}"]
+                rows.append(",".join([split, str(int(realisation)), component] + models))
+        with open(path, "w") as f:
+            f.write("\n".join(rows) + "\n")
+        print(f"Saved the train/validation/test realisations and their PySM foreground sets to: {path}")
 
     def _stale_stats_source(self, stats_path: str) -> str | None:
         """A train-split input/target map of stats_component newer than the saved statistics, or None."""
@@ -581,6 +607,12 @@ class CMBFreeILC():
             print(f"[Data] {msg}; refitting on the training split.")
             return None
         with np.load(path) as f:
+            if "train_indices" in f and not np.array_equal(f["train_indices"], self._split_indices()[0]):
+                msg = f"normalization statistics {path} were fitted on a different training split"
+                if self.frozen_stats:
+                    raise RuntimeError(f"[Data] {msg} than the one of this configuration (--realisations / --split).")
+                print(f"[Data] {msg}; refitting on the training split.")
+                return None
             return (f["signed_log_F_mean"], f["signed_log_R_mean"], f["signed_log_F_std"], f["signed_log_R_std"])
 
     def missing_residual_realisations(self) -> list:

@@ -19,6 +19,17 @@ class BtolTemplate(str):
         return str.format(self, *args, **kwargs)
 
 
+class PysmRealisationTemplate(str):
+    """
+    Filename template of a PySM d2 / d3 map (raw or processed), which exists in several realisations. Its
+    ``{pysm_realisation}`` field defaults to 0 (r00000) when .format() is not given it; the varied PySM set
+    (utils.pysm_set) passes the dust realisation of each realisation.
+    """
+    def format(self, *args, **kwargs):
+        kwargs.setdefault("pysm_realisation", 0)
+        return str.format(self, *args, **kwargs)
+
+
 def pixel_ps_foreground_count(components) -> int:
     """Count foreground components used by pixel_ps, excluding cmb/noise/extra_feature."""
     excluded = {"cmb", "noise", "extra_feature"}
@@ -117,6 +128,9 @@ class FileTemplates():
 
     # templates whose files depend on b_tol (everything from the covariance onwards, and the ML products built on them)
     BTOL_TAGGED = ("covariance_matrices", "weight_vector_matrices", "ilc_maps", "ilc_doubled_maps", "trimmed_maps", "ilc_synth", "ilc_ml", "ilc_spectrum", "ilc_cross_spectrum", "ilc_ml_spectrum", "foreground_estimate", "ilc_residual", "ilc_mwss", "ml_norm_stats", "mask_residual")
+
+    # PySM models with several realisations on disk: their raw maps carry an _r{pysm_realisation:05d} tag
+    PYSM_REALISATION_MODELS = ("d2", "d3")
 
     def __init__(self, directory = "data/", start_realisation: int = 0, topology: str | None = None,):
         self.directory = directory
@@ -388,18 +402,26 @@ class FileTemplates():
 
         # PySM foreground models (pre-generated with pysm3 outside the pipeline, one map per model and band, already in
         # K_CMB, NSIDE 512 / lmax 512): raw "pysm_<model>" maps and their "processed_pysm_<model>" caches
+        # d2 and d3 have several realisations (PySM_d2_030GHz_r00003_nside512_...), tagged in the processed cache too:
+        # .format(pysm_realisation=...) picks one, r00000 when not given (see PysmRealisationTemplate below)
         for model in PYSM_MODELS:
+            r_tag = "_r{pysm_realisation:05d}" if model in self.PYSM_REALISATION_MODELS else ""
             self.file_templates[f"pysm_{model}"] = os.path.join(
-                self.output_directories["cmb_realisations"], f"PySM_{model}_{{frequency}}GHz_nside512_lmax512_I_Kcmb.fits"
+                self.output_directories["cmb_realisations"], f"PySM_{model}_{{frequency}}GHz{r_tag}_nside512_lmax512_I_Kcmb.fits"
             )
             self.file_templates[f"processed_pysm_{model}"] = os.path.join(
-                self.output_directories["processed_maps"], f"processed_pysm_{model}_f{{frequency}}_lmax{{lmax}}.npy"
+                self.output_directories["processed_maps"], f"processed_pysm_{model}_f{{frequency}}{r_tag}_lmax{{lmax}}.npy"
             )
 
         # wavelet-bank-dependent products (every template with a lam field): add the bank tag after it,
         # e.g. ..._lam2.0_bank128-150_...; BANK_TAG is empty for the default bank
         for key, template in self.file_templates.items():
             self.file_templates[key] = template.replace("_lam{lam}", "_lam{lam}" + BANK_TAG)
+
+        # PySM d2 / d3 maps: {pysm_realisation} defaults to 0 at .format() time
+        for model in self.PYSM_REALISATION_MODELS:
+            for key in (f"pysm_{model}", f"processed_pysm_{model}"):
+                self.file_templates[key] = PysmRealisationTemplate(self.file_templates[key])
 
         # b_tol-dependent products: {btol} is filled from N_directions at .format() time (see BtolTemplate)
         for key in self.BTOL_TAGGED:
