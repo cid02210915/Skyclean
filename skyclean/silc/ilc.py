@@ -1,4 +1,3 @@
-
 from jax import config as jax_config
 jax_config.update("jax_enable_x64", True)
 
@@ -31,10 +30,8 @@ import time
 from .harmonic_response import AxisymmetricGenerators, SimpleHarmonicWindows
 from .custom_s2wav_bandlimits import j_max_silc
 
-lam_list = [2, 2, 2, 2,
-            2, 2, 2, 2,
-            2, 2, 2, 2]
-ell_peak = np.array([2, 5, 10, 19, 38, 77, 153, 307, 614, 1227, 2454, 3600], dtype=int)
+lam_list = [2] * 12
+ell_peak = np.array([2, 5, 10, 19, 38, 77, 153, 307, 614, 1227, 2454, 3600],dtype=int)
 
 
 class SILCTools():
@@ -370,8 +367,8 @@ class SILCTools():
         Nfreq: int,
         Ndeproj: int = 0,
         b_tol: float = 0.01,
-        scal_ell_cut: float = 64.0,
-        scal_ell_max: int = 64,
+        scal_ell_cut: float = 3.0,
+        scal_ell_max: int = 2,
     ) -> float:
         """
         Paper Eqs (42)-(44) for SCALING band, consistent with Table-1 scal: ell=0..64.
@@ -407,8 +404,8 @@ class SILCTools():
         lam: float,
         J: int,
         fwhm_rad: float,
-        scal_ell_cut: float = 64.0,
-        scal_ell_max: int = 64,
+        scal_ell_cut: float = 3.0,
+        scal_ell_max: int = 2,
     ) -> float:
         """
         Paper local modes for scaling band, consistent with Table-1 scal: ell=0..64.
@@ -644,7 +641,28 @@ class SILCTools():
             smoothed = np.asarray(jnp.real(out))
 
         return (smoothed, info) if return_info else smoothed
-     
+ 
+    @staticmethod
+    def smoothed_covariance_polarisation(
+        MW_Map1, MW_Map2, beam, method="jax_cuda"
+    ):
+
+        L = MW_Map1.shape[0]
+
+        Rpix = np.conj(MW_Map1) * MW_Map2
+
+        Ralm = s2fft.forward(
+            Rpix, L=L, spin=0,
+            method=method, spmd=False, reality=False
+        )
+
+        smoothed = s2fft.inverse(
+            Ralm * beam[:, None],
+            L=L, spin=0,
+            method=method, spmd=False, reality=False
+        )
+
+        return np.asarray(smoothed)    
 
     @staticmethod
     def compute_covariance(task):
@@ -817,7 +835,34 @@ class SILCTools():
     
         np.save(save_path, full_array)
         return full_array
-    
+
+    @staticmethod
+    def calculate_covariance_matrix_polarisation(
+        frequency_maps, beam, method="jax_cuda"
+    ):
+        Nfreq = len(frequency_maps)
+        H, W = frequency_maps[0].shape
+
+        R = np.zeros(
+            (Nfreq, Nfreq, H, W),
+            dtype=np.complex128
+        )
+        for i in range(Nfreq):
+            for j in range(i, Nfreq):
+
+                R[i, j] = SILCTools.smoothed_covariance_polarisation(
+                    frequency_maps[i],
+                    frequency_maps[j],
+                    beam,
+                    method=method
+                )
+
+                if i == j:
+                    R[i, i] = R[i, i].real
+                else:
+                    R[j, i] = R[i, j].conj()
+
+        return R
 
     @staticmethod
     def double_and_save_wavelet_maps(
@@ -1283,6 +1328,31 @@ class SILCTools():
 
         return inverses, weight_vectors, singular_matrices_location, extract_comp
 
+    @staticmethod
+    def compute_weights_polarisation(R):
+
+        R_Pix = np.moveaxis(R, (0, 1), (-2, -1))
+
+        spatial_shape = R_Pix.shape[:-2]
+        N_freq = R_Pix.shape[-1]
+
+        weight_vectors = np.zeros(
+            (*spatial_shape, N_freq),
+            dtype=np.complex128
+        )
+
+        identity_vector = np.ones(N_freq, dtype=float)
+
+        for p in np.ndindex(spatial_shape):
+
+            Rij = R_Pix[p]
+
+            num = np.linalg.solve(Rij, identity_vector)
+            den = np.dot(identity_vector, num)
+
+            weight_vectors[p] = num / den
+
+        return weight_vectors
 
     @staticmethod
     def create_doubled_ILC_map(frequencies, scale, weight_vector_load, doubled_MW_wav_c_j, *_, **__):
@@ -1589,9 +1659,9 @@ class SILCTools():
             
         return MW_Pix
     
-    ELL_MIN = np.array([1, 2, 5, 9, 19, 38, 76, 153, 307, 613, 1227, 1800], dtype=int)
-    ELL_PEAK = np.array([2, 5, 10, 19, 38, 77, 153, 307, 614, 1227, 2454, 3600], dtype=int)
-    ELL_MAX = np.array([4, 10, 20, 38, 76, 154, 306, 614, 1228, 2454, 4908, 7200], dtype=int)
+    ELL_MIN = np.array([32, 64, 128, 256, 542, 705, 916, 1192, 1550, 2115, 2539, 3046], dtype=int)
+    ELL_PEAK = np.array([64, 128, 256, 512, 705, 917, 1192, 1550, 2015, 2539, 3047, 3600],dtype=int,)
+    ELL_MAX = np.array([128, 256, 512, 705, 916, 1192, 1549, 2015, 2539, 3047, 3656, 4253], dtype=int)
 
     @staticmethod
     def wavelet_js_custom(L: int, lam: float = 2.0) -> list[int]:
