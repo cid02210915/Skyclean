@@ -230,6 +230,22 @@ def parse_args():
         action="store_true",
         help="Enable tf.data prefetching in training. Default is disabled unless this flag is passed.",
     )
+    parser.add_argument(
+        "--shuffle",
+        dest="shuffle",
+        action="store_true",
+        help="Shuffle the order of the training realisations every epoch (seeded by --seed). This is the default. "
+             "The train/validation/test split and the validation/test order are unchanged. "
+             "The run id gets _shuffle<seed> appended (e.g. _shuffle01), unless it already contains it.",
+    )
+    parser.add_argument(
+        "--no-shuffle",
+        dest="shuffle",
+        action="store_false",
+        help="Train in ascending realisation order every epoch; the run id gets no _shuffle<seed> tag. Needed to "
+             "resume, evaluate or apply a run that was trained without shuffling.",
+    )
+    parser.set_defaults(shuffle=True)
     parser.set_defaults(prefetch=False)
     parser.set_defaults(random=False)
 
@@ -311,6 +327,8 @@ def step_train(args) -> str:
         mask_index=args.mask_index,
         residual_mask=args.residual_mask,
         precision=args.precision,
+        shuffle=args.shuffle,
+        shuffle_seed=args.seed,
     )
     cfg_path = trainer.save_run_config(vars(args))
     print(f"[train] run_id={trainer.run_id}")
@@ -748,6 +766,11 @@ def main():
     if args.run_id.strip() and precision_tag not in args.run_id:
         args.run_id = f"{args.run_id.strip()}{precision_tag}"
         print(f"[Precision] --precision {args.precision}: run id {args.run_id}")
+    # shuffled training order in run-id, with its seed: _shuffle<seed>
+    shuffle_tag = f"_shuffle{args.seed:02d}"
+    if args.shuffle and args.run_id.strip() and shuffle_tag not in args.run_id:
+        args.run_id = f"{args.run_id.strip()}{shuffle_tag}"
+        print(f"[Shuffle] --shuffle, --seed {args.seed}: run id {args.run_id}")
     # index for fsky mask (created by 4 Planck methods), masks_fsky_078_to_099, as _mask<KK> in run-id
     if args.mask_index is not None:
         if not args.run_id.strip():
@@ -855,6 +878,10 @@ python3 -m skyclean.ml.pipeline_ml \
   --residual-mask 7   # masked ML with ILC residual mask 07 (7th in increasing fsky) of this SILC configuration in
                       # <directory>/residual_masks_80_20_binary instead; implies --masked, run id becomes
                       # <run-id>_ilc-mask07, outputs tagged ml-masked-ilc-mask07
+  --no-shuffle        # ascending realisation order every epoch. Without it (the default, same as --shuffle) the
+                      # training realisations get a new order every epoch, seeded by --seed, and the run id becomes
+                      # <run-id>_shuffle<seed> (e.g. _shuffle42). Use the same --seed, or the same --no-shuffle, again
+                      # with --resume-training, evaluate and apply, so they use the same run id
 
 # Apply a trained run to the real Planck sky:
 python3 -m skyclean.ml.pipeline_ml \
@@ -876,6 +903,8 @@ python3 -m skyclean.ml.pipeline_ml \
   --directory /Scratch/cindy/testing/Skyclean/skyclean/data/
 
   --masked            # the run was trained masked (or --mask-index <K> / --residual-mask <K> for a run trained with that mask)
+  --seed 42           # the seed the run was trained with: the run id is <run-id>_shuffle42 (shuffling is the default)
+  --no-shuffle        # the run was trained without shuffling (run id without a _shuffle<seed> tag)
 
 # Apply a run trained on one foreground mixture to the simulated SILC maps of another mixture (same lmax/N/lam/nsamp;
 # realisations FIRST..LAST inclusive, normalisation statistics of --component), e.g. trained on the PySM mixture

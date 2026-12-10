@@ -169,7 +169,7 @@ class Train:
                  prefetch: bool = False, run_id: str | None = None,
                  early_stopping_patience: int = 2, early_stopping_min_delta: float = 1e-3,
                  filter_type: str | None = "auto", mask_index: int | None = None, residual_mask: int | None = None,
-                 precision: int = 32):
+                 precision: int = 32, shuffle: bool = False, shuffle_seed: int = 0):
 
         self.component = component
         self.extract_comp = extract_comp
@@ -192,6 +192,7 @@ class Train:
         self.eval_every = eval_every
         self.eval_steps = eval_steps
         self.prefetch = prefetch
+        self.shuffle = shuffle  # new order of the training realisations every epoch (seeded by shuffle_seed)
         self.run_id = (run_id or datetime.now().strftime("%Y%m%d_%H%M%S")).strip()
         self.filter_type = resolve_filter_type(filter_type, N_directions)
         self.deproject = deproject  # components deprojected by the cILC inputs, e.g. ["tsz"]; None for the plain ILC
@@ -224,7 +225,8 @@ class Train:
                                   frozen_stats=resume_training,  # a resumed run must keep the statistics its checkpoint saw
                                   mask_index=mask_index,  # mask of the masked loss: None = Planck 2018 common mask
                                   residual_mask=residual_mask,  # or ILC residual mask K
-                                  precision=precision)  # 32 or 64: data and network precision (sets jax_enable_x64)
+                                  precision=precision,  # 32 or 64: data and network precision (sets jax_enable_x64)
+                                  shuffle=shuffle, shuffle_seed=shuffle_seed)
 
         files = FileTemplates(directory)
         self.model_dir = os.path.abspath(os.path.join(files.output_directories["ml_models"], self.run_id))
@@ -239,11 +241,6 @@ class Train:
         gc.collect()
         jax.block_until_ready(jnp.array([1.0]))
         print("[GPU Memory] Cache cleared")
-
-    @staticmethod
-    def _to_host_scalar(x):
-        """Convert JAX array to host scalar (float)."""
-        return float(np.asarray(x))
 
     # ========== 核心：100%兼容flax 0.10.6的Checkpoint逻辑 ==========
     def _get_ckpt_path(self, epoch: int) -> Path:
@@ -625,6 +622,7 @@ class Train:
         split_indices = self.dataset.get_split_indices()
 
         print(f"[Data] Prefetch {'enabled' if self.prefetch else 'disabled'}.")
+        print(f"[Data] Shuffle of the training order {'enabled' if self.shuffle else 'disabled'}.")
 
         print(f"[Data] Dataset ready - Train: {n_train} samples | Validation: {n_val} samples | Test: {n_test} samples")
         print(
@@ -734,7 +732,7 @@ class Train:
             # Record training metrics
             train_metrics = metrics.compute()
             for metric, value in train_metrics.items():
-                metrics_history[f"train_{metric}"].append(self._to_host_scalar(value))
+                metrics_history[f"train_{metric}"].append(float(np.asarray(value))) # convert JAX array to float
             metrics.reset()
             # The jitted `state` carries the metric totals; re-split so the reset takes effect there too.
             _, state = nnx.split((model, optimizer, metrics))
@@ -756,7 +754,7 @@ class Train:
 
                 eval_metrics = metrics.compute()
                 for metric, value in eval_metrics.items():
-                    metrics_history[f"eval_{metric}"].append(self._to_host_scalar(value))
+                    metrics_history[f"eval_{metric}"].append(float(np.asarray(value))) # convert JAX array to float
                 metrics.reset()
                 _, state = nnx.split((model, optimizer, metrics))
 
@@ -966,7 +964,7 @@ class Train:
         outdir = os.path.join(self.model_dir, f"checkpoint_{total_epochs}")
         os.makedirs(outdir, exist_ok=True)
         plot_path = os.path.join(outdir, "prediction_examples.png")
-        plt.savefig(plot_path, bbox_inches='tight', dpi=150)
+        plt.savefig(plot_path, bbox_inches='tight', dpi=300)
         plt.close()
 
 

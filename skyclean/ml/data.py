@@ -28,7 +28,8 @@ class CMBFreeILC():
                  batch_size: int = 32, split: list = [0.8, 0.1, 0.1], directory: str = "data/", random: bool = False,
                  prefetch: bool = False, produce_residuals: bool = True, stats_component: str | None = None,
                  run_id: str | None = None, frozen_stats: bool = False, mask_index: int | None = None,
-                 residual_mask: int | None = None, precision: int = 32):
+                 residual_mask: int | None = None, precision: int = 32,
+                 shuffle: bool = False, shuffle_seed: int = 0):
         """
         Parameters:
             extract_comp (str): Component to be extracted. e.g. "cmb"
@@ -68,6 +69,10 @@ class CMBFreeILC():
                 The HEALPix -> MW -> MWSS conversions of the (float64) SILC / CFN / CMB products always run in double
                 precision; the finished input/target maps are stored in this precision and cached under names
                 ending in _float32 / _float64.
+            shuffle (bool): Reorder the training realisations at the start of every pass over the training set (one
+                pass per epoch). Default False: ascending realisation order. The train/validation/test membership
+                and the validation and test order never change.
+            shuffle_seed (int): Seed of the shuffled orders, so a run can be repeated.
         """ 
         self.frequencies = frequencies
         self.n_channels_in = len(frequencies)
@@ -85,6 +90,9 @@ class CMBFreeILC():
         self.nsamp = nsamp
         self.random = random
         self.prefetch = prefetch
+        self.shuffle = shuffle
+        self.shuffle_seed = shuffle_seed
+        self._shuffle_pass = 0  # passes over the training set started so far
         self.deproject = normalise_deproject(deproject, extract_comp)
         self.pcilc_eps = pcilc_eps
         self.frozen_stats = frozen_stats
@@ -356,12 +364,16 @@ class CMBFreeILC():
         # Reverse signed-log transform
         return self.inverse_signed_log_transform(y)
     
-    def _data_generator(self, indices, random):
+    def _data_generator(self, indices, random, shuffle: bool = False):
         """Define a data generator for lazy loading of data.
         
         Parameters:
             indices (list): List of realisation indices to process.
+            shuffle (bool): Go through the indices in a new random order on every call (seeded: shuffle_seed + pass number).
         """
+        if shuffle:
+            indices = np.random.default_rng([self.shuffle_seed, self._shuffle_pass]).permutation(indices)
+            self._shuffle_pass += 1
         for realisation in indices:
             if random:
                 F, R = self.create_random_mwss_maps(realisation)
@@ -373,7 +385,7 @@ class CMBFreeILC():
                 R = self.transform(R).astype(self.dtype)
                 yield F, R
 
-    def _make_dataset(self, indices, random, drop_remainder: bool):
+    def _make_dataset(self, indices, random, drop_remainder: bool, shuffle: bool = False):
         """Build a tf.data.Dataset from a data generator.
         This creates a lazy-loading dataset that processes only the specified indices when requested.
         
@@ -389,7 +401,7 @@ class CMBFreeILC():
             tf.TensorSpec((self.H, self.W, 1), tf_dtype),
         ) # tell the generator the type of data it will yield
         ds = tf.data.Dataset.from_generator(
-            lambda: self._data_generator(indices, random=random),
+            lambda: self._data_generator(indices, random=random, shuffle=shuffle),
             output_signature=signature
         )
         ds = ds.batch(self.batch_size, drop_remainder=drop_remainder)
@@ -440,7 +452,7 @@ class CMBFreeILC():
             self._cached_stats = stats if stats is not None else self.find_dataset_mean_std(indices=train_idx)
 
         # TODO: k-fold cross-validation is better.
-        train_ds = self._make_dataset(train_idx, random, drop_remainder=True)
+        train_ds = self._make_dataset(train_idx, random, drop_remainder=True, shuffle=self.shuffle)  # only the training order is shuffled
         drop_remainder_val = len(val_idx) >= self.batch_size
         if not drop_remainder_val:
             print(f"[WARN] Validation set size ({len(val_idx)}) < batch_size ({self.batch_size}); "
