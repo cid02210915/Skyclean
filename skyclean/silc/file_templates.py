@@ -127,7 +127,8 @@ class FileTemplates():
     }
 
     # templates whose files depend on b_tol (everything from the covariance onwards, and the ML products built on them)
-    BTOL_TAGGED = ("covariance_matrices", "weight_vector_matrices", "ilc_maps", "ilc_doubled_maps", "trimmed_maps", "ilc_synth", "ilc_ml", "ilc_spectrum", "ilc_cross_spectrum", "ilc_ml_spectrum", "foreground_estimate", "ilc_residual", "ilc_mwss", "ml_norm_stats", "mask_residual")
+    BTOL_TAGGED = ("covariance_matrices", "weight_vector_matrices", "ilc_maps", "ilc_doubled_maps", "trimmed_maps", "ilc_synth", "ilc_ml", "ilc_spectrum", "ilc_cross_spectrum", "ilc_ml_spectrum", "foreground_estimate", "ilc_residual", "ilc_mwss", "ml_norm_stats", "mask_residual",
+                   "wavelet_foreground_estimate", "wavelet_ilc_residual", "wavelet_ml_norm_stats", "ml_wavelet_coeffs")
 
     # PySM models with several realisations on disk: their raw maps carry an _r{pysm_realisation:05d} tag
     PYSM_REALISATION_MODELS = ("d2", "d3")
@@ -172,6 +173,14 @@ class FileTemplates():
             if not os.path.exists(value):
                 print(f"Creating directory: {value}")
                 os.makedirs(value)
+
+        # wavelet NN pathway (one network per wavelet block). Not created here: the pathway creates them on first
+        # write, so the runs of the map-level pipelines make no new folders.
+        self.wavelet_ml_directories = {
+            "ml_wavelet_maps": os.path.join(directory, "ML_wavelet/maps"),
+            "ml_wavelet_models": os.path.join(directory, "ML_wavelet/models"),
+            "ml_wavelet_cmb_prediction": os.path.join(directory, "ML_wavelet/cmb_prediction"),
+        }
 
         
         self.download_templates = {
@@ -388,6 +397,19 @@ class FileTemplates():
         "test_foreground_estimate": os.path.join(self.output_directories["ml_test_maps"], "test_foreground_estimate_r{realisation:04d}_lmax{lmax}_N{N_directions}.npy"),
         "test_ilc_residual":       os.path.join(self.output_directories["ml_test_maps"], "test_ilc_residual_r{realisation:04d}_lmax{lmax}_N{N_directions}.npy"),
         "test_ilc_ml_map": os.path.join(self.output_directories["ml_test_maps"], "test_ilc_ml_map_r{realisation:04d}_lmax{lmax}_N{N_directions}_rn{rn}_batch{batch}_epo{epochs}_lr{lr}_mom{momentum}_chs{chs}.npy"),
+
+        # ---------------- wavelet NN pathway ----------------
+        # {scale} is the disk index of the block: s0 = scaling function, s{j+1} = wavelet band j (as in wavelet_coeffs)
+        # wavelet coefficients of processed_cmb, W^CMB_s (MW sampling at the block's band-limit; no frequency)
+        "processed_cmb_wavelet_coeffs": os.path.join(self.output_directories["wavelet_coeffs"], "processed_cmb_wavelet_s{scale}_r{realisation:05d}_lmax{lmax}_N{N_directions}_lam{lam}.npy"),
+        # network input X_s = W^CFN_s - W^ILC_s and target T_s = W^ILC_s - W^CMB_s of one block, on the block's MWSS grid (float64)
+        "wavelet_foreground_estimate": os.path.join(self.wavelet_ml_directories["ml_wavelet_maps"], "foreground_estimate_{component}_f{frequencies}_s{scale}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}.npy"),
+        "wavelet_ilc_residual":        os.path.join(self.wavelet_ml_directories["ml_wavelet_maps"], "ilc_residual_from-{component}_f{frequencies}_s{scale}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}.npy"),
+        # train-split normalisation statistics of one block, in that block's model folder ML_wavelet/models/<run_id>/scale_<s>/
+        "wavelet_ml_norm_stats":       os.path.join(self.wavelet_ml_directories["ml_wavelet_models"], "{run_id}", "scale_{scale}", "norm_stats_{component}_f{frequencies}_s{scale}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}_{mode}_ntrain{n_train}.npz"),
+        # ML-cleaned wavelet coefficients W^ML_s = W^ILC_s - predicted residual (same format as trimmed_maps);
+        # {checkpoints} = the checkpoint epochs of blocks 0..J joined by "-", e.g. 300-300-212-187-300
+        "ml_wavelet_coeffs":           os.path.join(self.wavelet_ml_directories["ml_wavelet_cmb_prediction"], "{run_id}", "checkpoint_{checkpoints}", "ml_wavelet_coeffs", "{mode}_ml-wavelet_coeffs_{component}_{extract_comp}_f{frequencies}_s{scale}_r{realisation:04d}_lmax{lmax}_N{N_directions}_lam{lam}_nsamp{nsamp}_{btol}.npy"),
 
         # ---------------- mask for ML ----------------
         # "mask": os.path.join(directory, "HFI_Mask_GalPlane-apo{apodization}_2048_R2.00.fits"),  # Planck 2015 Galactic-plane masks
