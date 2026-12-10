@@ -917,6 +917,59 @@ class ProcessMaps():
                     self.create_wavelet_transform(comp, frequency, realisation, N_directions=N_directions, lam=lam, method=method, visualise=visualise)
                     print(f"Wavelet transform for {comp} at {frequency} GHz for realisation {realisation} saved.")
 
+    def create_cmb_wavelet_transform(self, realisation: int, N_directions: int = 1, lam: float = 2.0, method = "jax_cuda"):
+        """
+        Wavelet transform of the processed CMB map of one realisation: the truth W^CMB_s of the wavelet NN pathway.
+        Same route as create_wavelet_transform takes for a CFN map (HEALPix -> MW -> wavelet transform), but the input
+        is processed_cmb (no frequency) and the blocks are saved under "processed_cmb_wavelet_coeffs"
+        (s0 = scaling function, s{j+1} = wavelet band j, as in "wavelet_coeffs"). No separate scaling_coeffs file.
+
+        Parameters:
+            realisation (int): The realisation number.
+            N_directions (int): Number of directions for the wavelet transform.
+            lam (float): lambda factor (scaling) for the wavelet transform.
+            method (str): s2fft method of the HEALPix -> MW conversion.
+
+        Returns:
+            list | None: the blocks as saved, or None when they already exist and overwrite is off.
+        """
+        lmax = self.desired_lmax
+        L = lmax + 1
+        template = self.file_templates["processed_cmb_wavelet_coeffs"]
+        if os.path.exists(template.format(scale=0, realisation=realisation, lmax=lmax, N_directions=N_directions, lam=lam)) and self.overwrite == False:
+            # test if scale 0 exists; this means the transform has already been created
+            print(f"Wavelet coefficients for processed_cmb for realisation {realisation} already exist. Skipping generation.")
+            return None
+        hp_map = read_map_with_known_order(self.file_templates["processed_cmb"].format(realisation=realisation, lmax=lmax))
+        mw_map = SamplingConverters.hp_map_2_mw_map(hp_map, lmax=lmax, method=method)
+        wavelet_coeffs, _ = MWTools.wavelet_transform_from_map(mw_map, L=L, N_directions=N_directions, lam=lam)
+        blocks = []
+        for scale, wav in enumerate(wavelet_coeffs):
+            np_wav = np.array(wav)
+            # If N_directions==1 and wav is (1, L, 2L-1), squeeze to (L, 2L-1), as save_wavelet_scaling_coeffs does
+            if np_wav.ndim == 3 and np_wav.shape[0] == 1:
+                np_wav = np_wav[0]
+            np.save(template.format(scale=scale, realisation=realisation, lmax=lmax, N_directions=N_directions, lam=lam), np_wav)
+            blocks.append(np_wav)
+        return blocks
+
+    def produce_and_save_cmb_wavelet_transforms(self, N_directions: int = 1, lam: float = 2.0, method = "jax_cuda"):
+        """
+        Produce and save the wavelet transform of processed_cmb for all realisations (see create_cmb_wavelet_transform).
+
+        Parameters:
+            N_directions (int): Number of directions for the wavelet transform.
+            lam (float): lambda factor (scaling) for the wavelet transform.
+            method (str): s2fft method of the HEALPix -> MW conversion.
+
+        Returns:
+            None
+        """
+        for realisation in range(self.realisations):
+            realisation += self.start_realisation
+            if self.create_cmb_wavelet_transform(realisation, N_directions=N_directions, lam=lam, method=method) is not None:
+                print(f"Wavelet transform for processed_cmb for realisation {realisation} saved.")
+
 # processor = ProcessMaps(components=["cmb", "sync"], wavelet_components=["cfn"], frequencies = ["030", "044"], realisations=0, desired_lmax=256, directory="/Scratch/matthew/data/", overwrite=False)
 # processor.produce_and_save_cfns()
 # processor.produce_and_save_wavelet_transforms(N_directions=1, lam=4.0, method="jax_cuda", visualise=False)

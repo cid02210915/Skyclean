@@ -201,6 +201,38 @@ class Pipeline:
             visualise=self.visualise,
         )
 
+    def step_cmb_wavelets(self):
+        """Wavelet transform of processed_cmb (the truth of the wavelet NN pathway). Not part of 'all'."""
+        print("--- PRODUCING CMB WAVELET TRANSFORMS ---")
+        processor = ProcessMaps(
+            self.components,
+            self.wavelet_components,
+            self.frequencies,
+            self.realisations,
+            start_realisation=self.start_realisation,
+            desired_lmax=self.lmax,
+            directory=self.directory,
+            method=self.method,
+            overwrite=self.overwrite,
+            ps_component = self.ps_component,
+            n_points = self.n_points,
+            match_n_points_to_target_density = self.match_n_points_to_target_density,
+            lon_range = self.lon_range,
+            lat_range = (-90.0, 90.0),
+            brightness_percentile = self.brightness_percentile,
+            mode = self.mode,
+            random_seed = self.random_seed,
+            ps_radius_range = self.ps_radius_range,
+            ps_brightness_scale = self.ps_brightness_scale,
+            ps_injection_mode = self.ps_injection_mode,
+            topology=self.topology,
+        )
+        processor.produce_and_save_cmb_wavelet_transforms(
+            self.N_directions,
+            self.lam,
+            method=self.method,
+        )
+
     def step_ilc(self):
         """Run ILC_wav_coeff_maps_MP with optional theory/empirical F."""
         print("--- RUNNING ILC (new functional API) ---")
@@ -782,6 +814,9 @@ class Pipeline:
         if "wavelets" in steps:
             self.step_wavelets()
 
+        if "cmb_wavelets" in steps:
+            self.step_cmb_wavelets()
+
         if "ilc" in steps:
             self.step_ilc()
 
@@ -906,7 +941,7 @@ def main():
     parser.add_argument(
         '--steps',
         nargs='+',
-        choices=['download', 'process', 'wavelets', 'ilc',
+        choices=['download', 'process', 'wavelets', 'cmb_wavelets', 'ilc',
                  'power_spec', 'cross_power_spec', 'all'],
         help=(
             "Which steps to run (one or more). Examples:\n"
