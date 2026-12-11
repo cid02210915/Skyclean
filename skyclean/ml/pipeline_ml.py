@@ -82,7 +82,8 @@ def parse_mode(mode: str) -> list[str]:
     return [step for step in PIPELINE_STEPS if step in tokens]
 
 
-def parse_args():
+def build_parser():
+    """The argument parser of the ML pipeline (also the base of the wavelet NN pipeline, pipeline_ml_wavelet.py)."""
     parser = argparse.ArgumentParser(
         description="Pipeline (prepare + train + evaluate + apply) for Skyclean ML."
     )
@@ -248,7 +249,11 @@ def parse_args():
     parser.set_defaults(shuffle=True)
     parser.set_defaults(prefetch=False)
     parser.set_defaults(random=False)
+    return parser
 
+
+def parse_args():
+    parser = build_parser()
     args = parser.parse_args()
     try:
         parse_mode(args.mode)

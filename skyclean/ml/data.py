@@ -122,6 +122,11 @@ class CMBFreeILC():
             self.produce_residuals()  # Create residual maps for all realisations
         #self.signed_log_F_mean, self.signed_log_R_mean, self.signed_log_F_std, self.signed_log_R_std = self.find_dataset_mean_std()
 
+    @property
+    def grid_L(self) -> int:
+        """Band-limit of the MWSS grid the input/target maps are stored on: H = grid_L + 1, W = 2 * grid_L."""
+        return self.lmax + 1
+
     def component_of(self, realisation: int, component: str | None = None) -> str:
         """Product read for `realisation`: `component` (default self.component) or, for a mixed tag "A+B", the part
         whose block of realisations contains it (equal consecutive blocks in the order of the tag; the remainder of an
@@ -380,6 +385,7 @@ class CMBFreeILC():
         if shuffle:
             indices = np.random.default_rng([self.shuffle_seed, self._shuffle_pass]).permutation(indices)
             self._shuffle_pass += 1
+            self._train_order = indices  # order of the pass in progress (only the training set is shuffled)
         for realisation in indices:
             if random:
                 F, R = self.create_random_mwss_maps(realisation)
@@ -506,7 +512,7 @@ class CMBFreeILC():
         # area weights x mask, as for the pixel loss) would be cleaner for masked runs.
         # area weights of the MWSS rings, (H, 1, 1) so they broadcast over (H, W, C): a plain pixel mean over the
         # equiangular grid over-counts the polar rows (same weighting as the pixel loss in train.py and the MSE in inference.py)
-        w = np.asarray(quadrature.quad_weights(self.lmax + 1, sampling="mwss"), dtype=np.float64)[:, None, None]
+        w = np.asarray(quadrature.quad_weights(self.grid_L, sampling="mwss"), dtype=np.float64)[:, None, None]
         w_sum = float(np.sum(w) * self.W)
 
         # fit normalization on the training set only, then reuse for val and test.

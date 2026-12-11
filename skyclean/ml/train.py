@@ -151,6 +151,25 @@ def print_gpu_usage(stage_name: str, jax_device_id: int = 0):
         print(f"[GPU Memory] {stage_name}: failed to query GPU memory ({e!r})")
 
 
+def _fingerprint(*arrays) -> tuple:
+    """Exact checksum of host arrays (sum of their raw words). A training sample is the same bit for bit every time
+    it is read, so a different fingerprint means the data changed on the way from disk to the training step."""
+    return tuple(int(np.ascontiguousarray(a).view(f"u{a.dtype.itemsize}").sum(dtype=np.uint64)) for a in arrays)
+
+
+def _describe_difference(bad: np.ndarray, good: np.ndarray) -> str:
+    """Where and how `bad` differs from `good` (same shape): count, extent in the flattened array, size of the values."""
+    bad, good = bad.ravel(), good.ravel()
+    idx = np.flatnonzero(bad != good)  # nan != nan, so non-finite entries count as differences
+    if idx.size == 0:
+        return "no value differs"
+    values = bad[idx]
+    finite = values[np.isfinite(values)]
+    largest = f"{np.abs(finite).max():.3g}" if finite.size else "none finite"
+    return (f"{idx.size} of {bad.size} values differ (flat index {idx[0]}..{idx[-1]}), "
+            f"{values.size - finite.size} non-finite, max |value| {largest} (clean max {np.abs(good).max():.3g})")
+
+
 def resolve_filter_type(filter_type: str | None, N_directions: int = 1) -> str:
     """Resolve the DISCO filter type, deriving it from the wavelet directionality."""
     if filter_type in (None, "auto"):
@@ -216,21 +235,28 @@ class Train:
             raise ValueError("run_id cannot be empty.")
         self.random_generator = random_generator
 
-        self.dataset = CMBFreeILC(extract_comp=extract_comp, component=component, frequencies=frequencies,
-                                  realisations=realisations, lmax=lmax, N_directions=N_directions, lam=lam,
-                                  nsamp=nsamp, deproject=deproject, pcilc_eps=pcilc_eps,
-                                  batch_size=batch_size, split=split, directory=directory,
-                                  random=random_generator, prefetch=prefetch,
-                                  produce_residuals=False, run_id=self.run_id,
-                                  frozen_stats=resume_training,  # a resumed run must keep the statistics its checkpoint saw
-                                  mask_index=mask_index,  # mask of the masked loss: None = Planck 2018 common mask
-                                  residual_mask=residual_mask,  # or ILC residual mask K
-                                  precision=precision,  # 32 or 64: data and network precision (sets jax_enable_x64)
-                                  shuffle=shuffle, shuffle_seed=shuffle_seed)
+        self.dataset = self._build_dataset(extract_comp=extract_comp, component=component, frequencies=frequencies,
+                                           realisations=realisations, lmax=lmax, N_directions=N_directions, lam=lam,
+                                           nsamp=nsamp, deproject=deproject, pcilc_eps=pcilc_eps,
+                                           batch_size=batch_size, split=split, directory=directory,
+                                           random=random_generator, prefetch=prefetch,
+                                           produce_residuals=False, run_id=self.run_id,
+                                           frozen_stats=resume_training,  # a resumed run must keep the statistics its checkpoint saw
+                                           mask_index=mask_index,  # mask of the masked loss: None = Planck 2018 common mask
+                                           residual_mask=residual_mask,  # or ILC residual mask K
+                                           precision=precision,  # 32 or 64: data and network precision (sets jax_enable_x64)
+                                           shuffle=shuffle, shuffle_seed=shuffle_seed)
 
-        files = FileTemplates(directory)
-        self.model_dir = os.path.abspath(os.path.join(files.output_directories["ml_models"], self.run_id))
+        self.model_dir = os.path.abspath(self._model_dir_path())
         os.makedirs(self.model_dir, exist_ok=True)
+
+    def _build_dataset(self, **kwargs):
+        """The data handler of the run (TrainWavelet builds the handler of one wavelet block instead)."""
+        return CMBFreeILC(**kwargs)
+
+    def _model_dir_path(self) -> str:
+        """Folder of the run's checkpoints, log and statistics: ML/models/<run_id> (overridden by TrainWavelet)."""
+        return os.path.join(FileTemplates(self.directory).output_directories["ml_models"], self.run_id)
 
     @staticmethod
     def clear_gpu_cache():
@@ -437,23 +463,30 @@ class Train:
         os.makedirs(outdir, exist_ok=True)
 
         np.save(os.path.join(outdir, "training_log.npy"), metrics_history)
-        self.plot_training_metrics(metrics_history)
-        if test_batch is not None and len(test_realisation_ids) > 0:
-            self.plot_examples(
-                metrics_history,
-                model,
-                test_batch,
-                test_realisation_ids,
-                n_examples=self.batch_size,
-            )
-        else:
-            print("[Plot] Skipping final example plot because the test split is empty.")
-
+        # the checkpoint is exported before the plots, so a plotting error cannot leave the run without it
         if latest_checkpoint_saved and latest_checkpoint_epoch is not None:
             latest_ckpt = Path(self.model_dir) / "checkpoint_latest.msgpack"
             self._export_checkpoint_to_epoch_dir(latest_ckpt, final_epoch)
             if latest_ckpt.is_file():
                 latest_ckpt.unlink()
+
+        try:
+            self.plot_training_metrics(metrics_history)
+        except Exception as e:
+            print(f"[Plot] WARNING: the training-metrics plot failed ({type(e).__name__}: {e}); continuing.")
+        if test_batch is not None and len(test_realisation_ids) > 0:
+            try:
+                self.plot_examples(
+                    metrics_history,
+                    model,
+                    test_batch,
+                    test_realisation_ids,
+                    n_examples=self.batch_size,
+                )
+            except Exception as e:
+                print(f"[Plot] WARNING: the prediction-examples plot failed ({type(e).__name__}: {e}); continuing.")
+        else:
+            print("[Plot] Skipping final example plot because the test split is empty.")
 
         summary = {
             "final_epoch": final_epoch,
@@ -582,19 +615,34 @@ class Train:
 
     # ========== Training & Evaluation Steps ==========
     @functools.partial(jax.jit, static_argnums=0)
-    def train_step(self, graphdef, state, images, residuals, norm_quad_weights, mask_mwss):
-        """Single training step (JIT compiled)."""
+    def train_step(self, graphdef, state, images, residuals, norm_quad_weights, mask_mwss, host_power):
+        """Single training step (JIT compiled).
+
+        The update is applied only if the loss and the gradient are finite and the batch on the device has the power
+        (mean square of the input and of the target) that was measured on the host before the transfer, host_power.
+        Otherwise the weights, the optimizer state and the metrics come back unchanged: one bad batch costs one step
+        instead of turning every weight into nan. Also returns
+        [loss, gradient norm, input power, target power, applied (1 or 0)] of this step.
+        """
+        old_state = state
         model, optimizer, metrics = nnx.merge(graphdef, state)
         model.train()
 
         (loss, accuracy), grads = nnx.value_and_grad(self.loss_and_acc_fn, has_aux=True)(
             model, images, residuals, norm_quad_weights, mask_mwss
         )
+        grad_norm = optax.global_norm(grads)
+        # mean over one axis first: short sums keep the single-precision result accurate to ~1e-7
+        power = jnp.stack([jnp.mean(jnp.mean(jnp.square(b), axis=2)) for b in (images, residuals)])
+        applied = (jnp.isfinite(loss) & jnp.isfinite(grad_norm)
+                   & jnp.all(jnp.abs(power - host_power) <= 1e-3 * host_power))  # False when either power is nan
 
         optimizer.update(grads)
         metrics.update(loss=loss, accuracy=accuracy)
         _, state = nnx.split((model, optimizer, metrics))
-        return state
+        # keep the old value of everything the step changed unless the step is applied (constants pass through)
+        state = jax.tree.map(lambda new, old: new if new is old else jnp.where(applied, new, old), state, old_state)
+        return state, jnp.stack([loss, grad_norm, power[0], power[1], applied.astype(loss.dtype)])
 
     @functools.partial(jax.jit, static_argnums=0)
     def eval_step(self, graphdef, state, images, residuals, norm_quad_weights, mask_mwss):
@@ -606,6 +654,45 @@ class Train:
         metrics.update(loss=loss, accuracy=accuracy)
         _, state = nnx.split((model, optimizer, metrics))
         return state
+
+    def _verify_batch(self, batch_x, batch_y, realisations, known_samples: set, where: str):
+        """Check on the host that every sample of a training batch is what the disk holds, before it goes to the GPU.
+
+        A sample is trusted once two independent reads agree bit for bit; its fingerprint is then kept in
+        known_samples, so from the second epoch on the check is one checksum per sample. A delivered sample that is
+        not known is read again directly: if the reads disagree the difference is printed and the clean read replaces
+        the delivered one. Returns (batch_x, batch_y, usable); usable is False when no two reads of a sample agree.
+        """
+        for i, realisation in enumerate(realisations):
+            delivered = _fingerprint(batch_x[i], batch_y[i])
+            if delivered in known_samples:
+                continue
+            fresh = self._reload_sample(realisation)
+            if _fingerprint(*fresh) == delivered:
+                known_samples.add(delivered)
+                continue
+            print(f"[Guard] {where}: realisation {int(realisation)} arrived different from a fresh read | "
+                  f"input: {_describe_difference(batch_x[i], fresh[0])} | "
+                  f"target: {_describe_difference(batch_y[i], fresh[1])}")
+            if _fingerprint(*fresh) not in known_samples:
+                again = self._reload_sample(realisation)
+                if _fingerprint(*again) == delivered:  # the first fresh read was the odd one
+                    print(f"[Guard] {where}: a second fresh read agrees with the delivered sample; keeping it.")
+                    known_samples.add(delivered)
+                    continue
+                if _fingerprint(*again) != _fingerprint(*fresh):
+                    print(f"[Guard] {where}: three reads of realisation {int(realisation)} all differ; batch not used.")
+                    return batch_x, batch_y, False
+                known_samples.add(_fingerprint(*fresh))
+            print(f"[Guard] {where}: the fresh read is the trusted version of realisation {int(realisation)}; using it.")
+            batch_x, batch_y = np.array(batch_x), np.array(batch_y)
+            batch_x[i], batch_y[i] = fresh
+        return batch_x, batch_y, True
+
+    def _reload_sample(self, realisation):
+        """Read one training sample (input, target) straight from the dataset, outside the tf.data pipeline."""
+        F, R = next(self.dataset._data_generator([realisation], random=False))
+        return np.asarray(F), np.asarray(R)
 
     # ========== Main Training Procedure ==========
     def execute_training_procedure(self, masked: bool = False):
@@ -716,15 +803,39 @@ class Train:
 
         print_gpu_usage("Before training loop")
 
+        # Guard against bad batches (see _verify_batch and train_step). The host check needs repeatable samples and
+        # the order of the current pass, so it is off for random maps and with prefetch (which reads ahead).
+        verify_host = not (self.random_generator or self.prefetch)
+        known_samples = set()
+        train_ids = np.asarray(split_indices["train"])
+
         for epoch in range(start_epoch, self.epochs + 1):
             # Training phase
+            step_records = []  # (step, realisations, host power, device diagnostics) of every dispatched step
             for step in range(training_batches_per_epoch):
                 batch_x, batch_y = next(train_iter)
-                state = self.train_step(graphdef, state, jnp.asarray(batch_x), jnp.asarray(batch_y),
-                                        norm_quad_weights, mask_mwss)
+                order = self.dataset._train_order if self.dataset.shuffle else train_ids
+                realisations = order[step * self.batch_size:(step + 1) * self.batch_size]
+                if verify_host:
+                    batch_x, batch_y, usable = self._verify_batch(
+                        batch_x, batch_y, realisations, known_samples, f"epoch {epoch} step {step}")
+                    if not usable:
+                        continue
+                host_power = np.array([np.square(b).mean(axis=2, dtype=np.float64).mean() for b in (batch_x, batch_y)],
+                                      dtype=batch_y.dtype)  # summed in double
+                state, step_diag = self.train_step(graphdef, state, jnp.asarray(batch_x), jnp.asarray(batch_y),
+                                                   norm_quad_weights, mask_mwss, jnp.asarray(host_power))
+                step_records.append((step, realisations, host_power, step_diag))
 
                 if epoch == 1 and step == 0:
                     print_gpu_usage("After first training step")
+
+            for step, realisations, host_power, step_diag in step_records:
+                loss, grad_norm, power_x, power_y, applied = np.asarray(step_diag)
+                if not applied:
+                    print(f"[Guard] epoch {epoch} step {step}: update skipped | loss {loss:.4g} | gradient norm "
+                          f"{grad_norm:.4g} | power (input, target) on device {power_x:.6g}, {power_y:.6g} | "
+                          f"on host {host_power[0]:.6g}, {host_power[1]:.6g} | realisations {realisations.tolist()}")
 
             nnx.update((model, optimizer, metrics), state)
             train_iter = iter(tfds.as_numpy(train_ds))
@@ -850,6 +961,13 @@ class Train:
         print(f"[Train] All results saved to: {self.model_dir}") # model_dir = run-id folder
 
 
+    def _plot_title(self) -> str:
+        """Configuration line in the titles of the two training plots (TrainWavelet adds the block and its network grid)."""
+        return (
+            f"lmax={self.dataset.lmax}, λ={self.lam}, nsamp={self.nsamp}, Realisations={self.realisations}, "
+            f"Batch={self.batch_size}, lr={self.learning_rate}, Loss={self.loss_tag}"
+        )
+
     def plot_training_metrics(self, metrics_history: dict) -> None:
         """Plot training/evaluation loss and accuracy curves."""
         fig, (ax1, ax3) = plt.subplots(1, 2, figsize=(10, 4))
@@ -889,11 +1007,7 @@ class Train:
         ax3.grid(True, alpha=0.3)
         ax3.legend()
 
-        title = (
-            f"lmax={self.lmax}, λ={self.lam}, nsamp={self.nsamp}, Realisations={self.realisations}, "
-            f"Batch={self.batch_size}, lr={self.learning_rate}, Loss={self.loss_tag}"
-        )
-        fig.suptitle(f"Training Metrics (Epoch {total_epochs})\n{title}", fontsize=11, y=1.02)
+        fig.suptitle(f"Training Metrics (Epoch {total_epochs})\n{self._plot_title()}", fontsize=11, y=1.02)
         plt.tight_layout()
 
         outdir = os.path.join(self.model_dir, f"checkpoint_{total_epochs}")
@@ -958,7 +1072,7 @@ class Train:
             ax[row, 4].legend()
 
         total_epochs = len(metrics_history["train_loss"])
-        fig.suptitle(f"Prediction Examples (Epoch {total_epochs})", fontsize=16)
+        fig.suptitle(f"Prediction Examples (Epoch {total_epochs})\n{self._plot_title()}", fontsize=16)
         plt.tight_layout()
 
         outdir = os.path.join(self.model_dir, f"checkpoint_{total_epochs}")
