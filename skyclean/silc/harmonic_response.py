@@ -681,58 +681,59 @@ class SimpleHarmonicWindows:
             L - 1 + m_values,
         ]
 
-        plt.figure(
-            figsize=(7, 4)
-        )
+        # check figures switched off: they opened a window and rewrote directional_admissibility.png on every call
+        # plt.figure(
+            # figsize=(7, 4)
+        # )
 
-        plt.stem(
-            m_values,
-            np.abs(zeta_lm)**2,
-            basefmt=" ",
-        )
+        # plt.stem(
+            # m_values,
+            # np.abs(zeta_lm)**2,
+            # basefmt=" ",
+        # )
 
-        plt.xlabel(r"$m$")
-        plt.ylabel(
-            r"$|\zeta_{\ell m}|^2$"
-        )
+        # plt.xlabel(r"$m$")
+        # plt.ylabel(
+            # r"$|\zeta_{\ell m}|^2$"
+        # )
 
-        plt.title(
-            rf"Directional weights: "
-            rf"$N={N_directions}$, "
-            rf"$\ell={ell_plot}$"
-        )
+        # plt.title(
+            # rf"Directional weights: "
+            # rf"$N={N_directions}$, "
+            # rf"$\ell={ell_plot}$"
+        # )
 
-        plt.xticks(m_values)
-        plt.grid(alpha=0.3)
-        plt.tight_layout()
-        plt.show()
+        # plt.xticks(m_values)
+        # plt.grid(alpha=0.3)
+        # plt.tight_layout()
+        # plt.show()
 
         # Plot full directional admissibility against ell
-        plt.figure(
-            figsize=(7, 4)
-        )
+        # plt.figure(
+            # figsize=(7, 4)
+        # )
 
-        plt.plot(
-            ells,
-            S,
-        )
+        # plt.plot(
+            # ells,
+            # S,
+        # )
 
-        plt.axhline(
-            1.0,
-            color="black",
-            linestyle="--",
-        )
+        # plt.axhline(
+            # 1.0,
+            # color="black",
+            # linestyle="--",
+        # )
 
-        plt.xlabel(r"$\ell$")
-        plt.ylabel(r"$S_\ell$")
+        # plt.xlabel(r"$\ell$")
+        # plt.ylabel(r"$S_\ell$")
 
-        plt.title(
-            "Directional admissibility"
-        )
+        # plt.title(
+            # "Directional admissibility"
+        # )
 
-        plt.grid(alpha=0.5)
-        plt.tight_layout()
-        plt.savefig("directional_admissibility.png")
-        plt.show()
+        # plt.grid(alpha=0.5)
+        # plt.tight_layout()
+        # plt.savefig("directional_admissibility.png")
+        # plt.show()
         
         return jnp.array(wav_jln), jnp.array(scal_l.astype(np.complex128))
