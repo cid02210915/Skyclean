@@ -25,6 +25,22 @@ from .power_spec import PowerSpectrumTT
 config.update("jax_enable_x64", True)
 
 class ProcessPolarisationMaps:
+    # Channel, native NSIDE, FWHM [arcmin], sensitivity [uK arcmin].
+    LITEBIRD = {
+        "040": ("L1-040", 512, 70.5, 37.42),
+        "050": ("L2-050", 512, 58.5, 33.46),
+        "068": ("L3-068", 512, 41.6, 19.91),
+        "100": ("L4-100", 512, 30.2, 10.34),
+        "140": ("L4-140", 512, 23.7, 7.25),
+        "235": ("H2-235", 1024, 24.7, 10.79),
+        "337": ("H2-337", 1024, 20.9, 21.95),
+    }
+    LITEBIRD_MODELS = {
+        "cmb": "cmb_c4",
+        "dust": "dust_d9",
+        "sync": "synchrotron_s4",
+    }
+
     def __init__(self, pipeline):
         self.p = pipeline
         self.L = pipeline.lmax + 1
@@ -35,26 +51,44 @@ class ProcessPolarisationMaps:
                                   pipeline.start_realisation + pipeline.realisations)
         self.components = list(pipeline.components)
         self.wavelet_components = list(pipeline.wavelet_components)
+
         self.data = Path(pipeline.directory)
+        self.experiment = getattr(pipeline, "experiment", "Planck").lower()
+
+        if self.experiment not in {"planck", "litebird"}:
+            raise ValueError("experiment must be Planck or LiteBIRD.")
+
         self.cmb_dir = Path(getattr(pipeline, "cmb_directory",
             "/Scratch/agnes/home_storage/Clean_CMB/CMB_realizations"))
         self.target_fwhm = float(getattr(pipeline, "target_fwhm", 5.0))
 
         self.beam_dir = self.data / "polarisation" / "beams" / "PR3"
+
+        beam_tag = (
+            "LiteBIRD_unbeamed_c4_d9_s4_noisePixwin"
+            if self.experiment == "litebird"
+            else "RIMO_PR3"
+        )
+
         # The wavelet bank (SKYCLEAN_BANK) sets the bands of every step below, so its tag is part of the folder name,
         # as in the temperature products ("" for the default bank).
         self.root = self.data / "polarisation" / "SILC" / (
             f"L{self.L}_N{self.N}_lam{pipeline.lam}_"
-            f"beam{self.target_fwhm:g}_RIMO_PR3_"
+            f"beam{self.target_fwhm:g}_{beam_tag}_"
             + "_".join(self.freqs) + BANK_TAG)
         print(f"Polarisation SILC: wavelet bank '{BANK}', products in {self.root}")
-        
+
         if self.L < 3 or self.N < 1 or not self.freqs:
             raise ValueError("Need lmax >= 2, N_directions >= 1 and frequencies.")
-        if len(set(self.freqs)) != len(self.freqs) or not set(self.freqs) <= {
-            "030", "044", "070", "100", "143", "217", "353"
-        }:
-            raise ValueError("Use distinct Planck polarisation frequencies (030–353).")
+
+        allowed = (
+            set(self.LITEBIRD)
+            if self.experiment == "litebird"
+            else {"030", "044", "070", "100", "143", "217", "353"}
+        )
+
+        if len(set(self.freqs)) != len(self.freqs) or not set(self.freqs) <= allowed:
+            raise ValueError(f"Use distinct {self.experiment} frequencies: {sorted(allowed)}")
         
         if set(self.components) != {"cmb", "dust", "sync", "noise"} or len(self.components) != 4:
             raise ValueError("This initial simulation pipeline uses cmb, dust, sync and noise.")
@@ -70,10 +104,21 @@ class ProcessPolarisationMaps:
         np.save(path, np.asarray(array))
 
     def _input(self, comp, freq, r):
+    
+        if self.experiment == "litebird":
+            model = self.LITEBIRD_MODELS[comp]
+            channel, nside, _, _ = self.LITEBIRD[freq]
+
+            return self.data / "polarisation" / "LiteBIRD_unbeamed" / (
+                f"litebird_{model}_uKCMB_{channel}_nside{nside}.fits"
+            )
+
         if comp == "cmb":
             return self.cmb_dir / f"febecop_ffp10_lensed_scl_cmb_{freq}_mc_{r:04d}.fits"
+
         if comp == "noise":
             return self.data / "CMB_realisations" / f"noise_f{freq}_r{r:05d}.fits"
+
         return self.data / "CMB_realisations" / f"{comp}_f{freq}.fits"
 
     def _path(self, stage, r, comp, freq=None, scale=None):
@@ -84,14 +129,45 @@ class ProcessPolarisationMaps:
             name += f"_s{scale:02d}"
         return self.root / stage / (name + ".npy")
 
-    # 1. Existing local FFP10 inputs (no PLA request).
+    # 1. Validate existing local inputs.
     def step_download(self):
-        paths = {self._input(c, f, r) for r in self.realisations
-                 for f in self.freqs for c in self.components}
-        missing = [str(path) for path in sorted(paths) if not path.is_file()]
+
+        components = (
+            self.LITEBIRD_MODELS
+            if self.experiment == "litebird"
+            else self.components
+        )
+
+        paths = {
+            self._input(c, f, r)
+            for r in self.realisations
+            for f in self.freqs
+            for c in components
+        }
+
+        missing = [
+            str(path)
+            for path in sorted(paths)
+            if not path.is_file()
+        ]
+
         if missing:
-            raise FileNotFoundError("Missing FFP10 inputs:\n" + "\n".join(missing))
-        print(f"Found all {len(paths)} required FFP10 files.")
+            raise FileNotFoundError(
+                f"Missing {self.experiment} inputs:\n"
+                + "\n".join(missing)
+            )
+
+        if self.experiment == "litebird":
+            for path in sorted(paths):
+                header = fits.getheader(path, 1)
+
+                if header.get("INSTFWHM") != 0.0 or header.get("PIXWIN") is not False:
+                    raise ValueError(f"Expected unbeamed sky with no output pixel window: {path}")
+
+        print(
+            f"Found all {len(paths)} required "
+            f"{self.experiment} files."
+        )
 
     # 2. Q/U -> spin-2 alms -> beam harmonisation -> MW-sampled P.
     @staticmethod
@@ -145,7 +221,65 @@ class ProcessPolarisationMaps:
         return np.asarray(s2fft.inverse(alm, L=L, spin=spin, sampling="mw",
                           method=self.method, spmd=False, reality=False))
 
+    def _process_litebird_component(self, comp, freq, r):
+        _, native_nside, fwhm, depth = self.LITEBIRD[freq]
+
+        lmax = self.L - 1
+        nside = HPTools.get_nside_from_lmax(lmax)
+
+        if lmax > 3 * native_nside - 1:
+            raise ValueError("lmax exceeds the native sampling limit.")
+
+        if comp == "noise":
+            sigma = depth * 1e-6 / hp.nside2resol(native_nside, arcmin=True)
+
+            rng = np.random.default_rng(np.random.SeedSequence([r, int(freq)]))
+
+            Q, U = rng.normal(
+                0., sigma, size=(2, hp.nside2npix(native_nside))
+            )
+
+        else:
+            Q, U, header = self.read_QU(self._input(comp, freq, r))
+
+            if hp.get_nside(Q) != native_nside:
+                raise ValueError(f"Unexpected native NSIDE: {comp}, {freq}")
+
+            if lmax > header["ELL_MAX"]:
+                raise ValueError(f"lmax exceeds the input band limit: {comp}, {freq}")
+
+        E, B = hp.map2alm_spin([Q, U], spin=2, lmax=lmax)
+
+        transfer = hp.gauss_beam(
+            np.radians(self.target_fwhm / 60),
+            lmax=lmax, pol=True
+        )[:, 1].copy()
+
+        transfer[:2] = 0.
+
+        if comp == "noise":
+            beam = hp.gauss_beam(
+                np.radians(fwhm / 60),
+                lmax=lmax, pol=True
+            )[:, 1]
+
+            _, pixwin = hp.pixwin(
+                native_nside, pol=True, lmax=lmax
+            )
+
+            transfer[2:] /= beam[2:] * pixwin[2:]
+
+        E = hp.almxfl(E, transfer)
+        B = hp.almxfl(B, transfer)
+
+        return np.asarray(
+            hp.alm2map_spin([E, B], nside, spin=2, lmax=lmax)
+        )
+
     def _process_component(self, comp, freq, r):
+    
+        if self.experiment == "litebird":
+            return self._process_litebird_component(comp, freq, r)
 
         Q, U, _ = self.read_QU(self._input(comp, freq, r))
 
