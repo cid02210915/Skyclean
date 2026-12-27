@@ -133,53 +133,71 @@ class FileTemplates():
     # PySM models with several realisations on disk: their raw maps carry an _r{pysm_realisation:05d} tag
     PYSM_REALISATION_MODELS = ("d2", "d3")
 
+    # wavelet / ILC / ML products that get a Simons Observatory counterpart under the key "so_<key>": same folder,
+    # file name with an "so_" prefix, so they carry the same tags (frequencies, b_tol, wavelet bank) as the Planck ones
+    SO_MIRRORED = ("wavelet_coeffs", "wavelet_c_j", "scaling_coeffs", "f_scal", "doubled_maps", "covariance_matrices",
+                   "weight_vector_matrices", "ilc_maps", "ilc_doubled_maps", "trimmed_maps", "ilc_synth", "ilc_spectrum",
+                   "ilc_cross_spectrum", "foreground_estimate", "ilc_residual", "ilc_mwss")
+
+    VALID_TOPOLOGIES = (None, "Toy", "E1", "E2", "E3")
+
     def __init__(self, directory = "data/", start_realisation: int = 0, topology: str | None = None,):
+        if topology not in self.VALID_TOPOLOGIES:
+            raise ValueError("topology must be None, 'Toy', 'E1', 'E2', or 'E3'.")
+
         self.directory = directory
         self.topology = topology
+        # products of a topology run go to <directory>/<topology>/...; the downloaded maps stay in <directory>
+        output_root = directory if topology is None else os.path.join(directory, topology)
+        self.output_root = output_root
         self.output_directories = {
             # downloaded maps
             "cmb_realisations": os.path.join(directory, "CMB_realisations/"),
             # processed maps
-            "fn": os.path.join(directory, "FN_realisations"),
-            "cfn": os.path.join(directory, "CFN_realisations"),
-            "cfne": os.path.join(directory, "CFN_realisations"),
-            "cfne_circ": os.path.join(directory, "CFN_realisations"),
-            "processed_maps": os.path.join(directory, "processed_maps"),
+            "fn": os.path.join(output_root, "FN_realisations"),
+            "cfn": os.path.join(output_root, "CFN_realisations"),
+            "cfne": os.path.join(output_root, "CFN_realisations"),
+            "cfne_circ": os.path.join(output_root, "CFN_realisations"),
+            "processed_maps": os.path.join(output_root, "processed_maps"),
             # wavelet transforms
-            "wavelet_coeffs": os.path.join(directory, "wavelet_transforms/wavelet_coeffs"),
-            "scaling_coeffs": os.path.join(directory, "wavelet_transforms/scaling_coeffs"),
-            "f_scal": os.path.join(directory, "SILC/f_scal"),
+            "wavelet_coeffs": os.path.join(output_root, "wavelet_transforms/wavelet_coeffs"),
+            "scaling_coeffs": os.path.join(output_root, "wavelet_transforms/scaling_coeffs"),
+            "f_scal": os.path.join(output_root, "SILC/f_scal"),
             # ilc maps
-            "doubled_maps": os.path.join(directory, "SILC/doubled_maps"),
-            "covariance_matrix": os.path.join(directory, "SILC/covariance_matrix"),
-            "weight_vector_data": os.path.join(directory, "SILC/weight_vector_data"),
-            "ilc_doubled_wavelet_maps": os.path.join(directory, "SILC/ilc_doubled_wavelet_maps"),
-            "ilc_trimmed_maps": os.path.join(directory, "SILC/ilc_trimmed_maps"),
-            "ilc_synthesised_maps": os.path.join(directory, "SILC/ilc_synthesised_maps"),
+            "doubled_maps": os.path.join(output_root, "SILC/doubled_maps"),
+            "covariance_matrix": os.path.join(output_root, "SILC/covariance_matrix"),
+            "weight_vector_data": os.path.join(output_root, "SILC/weight_vector_data"),
+            "ilc_doubled_wavelet_maps": os.path.join(output_root, "SILC/ilc_doubled_wavelet_maps"),
+            "ilc_trimmed_maps": os.path.join(output_root, "SILC/ilc_trimmed_maps"),
+            "ilc_synthesised_maps": os.path.join(output_root, "SILC/ilc_synthesised_maps"),
             # ilc_synth spectra
-            "ilc_synthesised_spec": os.path.join(directory, "SILC/ilc_synthesised_spec"),
-            "ilc_synthesised_cross_spec": os.path.join(directory, "SILC/ilc_synthesised_cross_spec"),
+            "ilc_synthesised_spec": os.path.join(output_root, "SILC/ilc_synthesised_spec"),
+            "ilc_synthesised_cross_spec": os.path.join(output_root, "SILC/ilc_synthesised_cross_spec"),
             # ML 
-            "ml_maps": os.path.join(directory, "ML/maps"),
-            "ml_models": os.path.join(directory, "ML/models"),
-            "cmb_prediction": os.path.join(directory, "ML/cmb_prediction"),
-            "ilc_ml_maps": os.path.join(directory, "SILC/ilc_ml_maps"),
-            "ilc_ml_spec": os.path.join(directory, "SILC/ilc_ml_spec"),
+            "ml_maps": os.path.join(output_root, "ML/maps"),
+            "ml_models": os.path.join(output_root, "ML/models"),
+            "cmb_prediction": os.path.join(output_root, "ML/cmb_prediction"),
+            "ilc_ml_maps": os.path.join(output_root, "SILC/ilc_ml_maps"),
+            "ilc_ml_spec": os.path.join(output_root, "SILC/ilc_ml_spec"),
             # ML maps (randomly generated) for monitoring the pipeline memory usage
-            "ml_test_maps": os.path.join(directory, "ML/test_maps"),
+            "ml_test_maps": os.path.join(output_root, "ML/test_maps"),
         }
 
         for key, value in self.output_directories.items():
             if not os.path.exists(value):
                 print(f"Creating directory: {value}")
-                os.makedirs(value)
+                os.makedirs(value, exist_ok=True)
+
+        # Simons Observatory inputs. Added after the loop above, so it is not created by the Planck runs: the SO
+        # download step creates it on first write.
+        self.output_directories["so_realisations"] = os.path.join(directory, "SO_realisations/")
 
         # wavelet NN pathway (one network per wavelet block). Not created here: the pathway creates them on first
         # write, so the runs of the map-level pipelines make no new folders.
         self.wavelet_ml_directories = {
-            "ml_wavelet_maps": os.path.join(directory, "ML_wavelet/maps"),
-            "ml_wavelet_models": os.path.join(directory, "ML_wavelet/models"),
-            "ml_wavelet_cmb_prediction": os.path.join(directory, "ML_wavelet/cmb_prediction"),
+            "ml_wavelet_maps": os.path.join(output_root, "ML_wavelet/maps"),
+            "ml_wavelet_models": os.path.join(output_root, "ML_wavelet/models"),
+            "ml_wavelet_cmb_prediction": os.path.join(output_root, "ML_wavelet/cmb_prediction"),
         }
 
         
@@ -232,15 +250,54 @@ class FileTemplates():
 
         elif topology == "E1":
             cmb_input_file = (
-                "/home/agnes/Skyclean/docs/circle/"
-                "topology_realization_maps_nside128_lmax300/"
-                "topology_realization_{realisation:03d}_nside128_lmax300.fits"
+                "/home/agnes/Skyclean/Skyclean/docs/circle/"
+                "E1_r{realisation:03d}_nside256_lmax600.fits" # has to be changed to a way that accept a more general naming
             )
-
+        elif topology == "E2":
+            cmb_input_file = (
+                "/home/agnes/Skyclean/Skyclean/docs/circle/"
+                "E2_r{realisation:03d}.fits"
+            )
+        elif topology == "E3":
+            cmb_input_file = (
+                "/home/agnes/Skyclean/Skyclean/docs/circle/"
+                "E3_r{realisation:03d}.fits"
+            )
         else:
             raise ValueError(
-                "topology must be None, 'Toy', or 'E1'."
+                "topology must be None, 'Toy', 'E1', 'E2', or 'E3'."
             )
+
+        # ==================================================
+        # Simons Observatory / LAMBDA 2019 simulations
+        # ==================================================
+        self.so_download_templates = {
+            # Frequency-independent in K_CMB / thermodynamic units
+            "ksz": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/148_ksz_healpix_nopell_Nside4096_DeltaT_uK.fits",
+            # Frequency-independent Compton-y map
+            "tsz": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/tSZ_skymap_healpix_nopell_Nside4096_y_tSZrescale0p75.fits",
+            # Frequency-dependent foreground maps
+            "cib": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/{frequency}_ir_pts_healpix_nopell_Nside4096_DeltaT_uK_lininterp_CIBrescale0p75.fits",
+            "radio": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/{frequency}_rad_pts_healpix_nopell_Nside4096_DeltaT_uK_fluxcut148_7mJy_lininterp.fits",
+            "dust": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/{frequency}_dust_healpix_nopell_Nside4096_DeltaT_uK_lininterp.fits",
+            "lowfreq_galactic": "https://lambda.gsfc.nasa.gov/data/tools/so_v3/commander_synch_freefree_AME_{frequency}_Equ_uK_smooth17arcmin.fits",
+        }
+
+        # SO downloaded maps
+        self.so_file_templates = {
+            # Use the same unlensed CMB realisation as the existing pipeline
+            "cmb": cmb_input_file,
+
+            # Frequency-independent SO components
+            "ksz": os.path.join(self.output_directories["so_realisations"], "ksz.fits"),
+            "tsz": os.path.join(self.output_directories["so_realisations"], "tsz_y.fits"),
+
+            # Frequency-dependent SO foregrounds
+            "cib": os.path.join(self.output_directories["so_realisations"], "cib_f{frequency}.fits"),
+            "radio": os.path.join(self.output_directories["so_realisations"],"radio_f{frequency}.fits"),
+            "dust": os.path.join(self.output_directories["so_realisations"], "dust_f{frequency}.fits"),
+            "lowfreq_galactic": os.path.join(self.output_directories["so_realisations"],"lowfreq_galactic_f{frequency}.fits"),
+        }
 
         self.file_templates = {
         # ---------------- downloaded maps ----------------
@@ -289,6 +346,18 @@ class FileTemplates():
         "cfne_circ":       os.path.join(self.output_directories["cfne_circ"],      "cfne_circ_f{frequency}_r{realisation:04d}_lmax{lmax}.npy"),
         "processed_total": os.path.join(self.output_directories["processed_maps"], "processed_total_f{frequency}_lmax{lmax}.npy"),
         "processed_real": os.path.join(self.output_directories["processed_maps"], "processed_real_f{frequency}_lmax{lmax}.npy"),
+
+        # ---------------- SO processed maps ----------------
+        "so_processed_cmb": os.path.join(self.output_directories["processed_maps"], "so_processed_cmb_r{realisation:04d}_lmax{lmax}.npy"),
+        "so_processed_ksz": os.path.join(self.output_directories["processed_maps"], "so_processed_ksz_lmax{lmax}.npy"),
+        "so_processed_tsz": os.path.join(self.output_directories["processed_maps"], "so_processed_tsz_f{frequency}_lmax{lmax}.npy"),
+        "so_processed_cib": os.path.join(self.output_directories["processed_maps"], "so_processed_cib_f{frequency}_lmax{lmax}.npy"),
+        "so_processed_radio": os.path.join(self.output_directories["processed_maps"], "so_processed_radio_f{frequency}_lmax{lmax}.npy"),
+        "so_processed_dust": os.path.join(self.output_directories["processed_maps"], "so_processed_dust_f{frequency}_lmax{lmax}.npy"),
+        "so_processed_lowfreq_galactic": os.path.join(self.output_directories["processed_maps"], "so_processed_lowfreq_galactic_f{frequency}_lmax{lmax}.npy"),
+        "so_processed_noise": os.path.join(self.output_directories["processed_maps"], "so_processed_noise_f{frequency}_r{realisation:04d}_lmax{lmax}.npy"),
+        "so_cfn": os.path.join(self.output_directories["cfn"], "so_cfn_f{frequency}_r{realisation:04d}_lmax{lmax}.npy"),
+        "so_fn": os.path.join(self.output_directories["fn"], "so_fn_f{frequency}_r{realisation:04d}_lmax{lmax}.npy"),
 
         # ---------------- wavelet transforms ----------------
         "wavelet_coeffs": os.path.join(
@@ -435,6 +504,11 @@ class FileTemplates():
                 self.output_directories["processed_maps"], f"processed_pysm_{model}_f{{frequency}}{r_tag}_lmax{{lmax}}.npy"
             )
 
+        # SO wavelet / ILC / ML products (see SO_MIRRORED)
+        for key in self.SO_MIRRORED:
+            folder, name = os.path.split(self.file_templates[key])
+            self.file_templates["so_" + key] = os.path.join(folder, "so_" + name)
+
         # wavelet-bank-dependent products (every template with a lam field): add the bank tag after it,
         # e.g. ..._lam2.0_bank128-150_...; BANK_TAG is empty for the default bank
         for key, template in self.file_templates.items():
@@ -448,6 +522,8 @@ class FileTemplates():
         # b_tol-dependent products: {btol} is filled from N_directions at .format() time (see BtolTemplate)
         for key in self.BTOL_TAGGED:
             self.file_templates[key] = BtolTemplate(self.file_templates[key])
+            if key in self.SO_MIRRORED:
+                self.file_templates["so_" + key] = BtolTemplate(self.file_templates["so_" + key])
 
     # put beams fit files inside 'HFI_beams' folder inside data directory
     def hfi_beam_path(self, frequency: str) -> str:

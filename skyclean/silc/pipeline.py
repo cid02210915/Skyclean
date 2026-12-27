@@ -19,6 +19,9 @@ from .utils import foreground_tag, ilc_mode, normalise_deproject
 
 class Pipeline:
     """Run the SILC pipeline in discrete steps: download → process → wavelets → ilc."""
+    # components of the SO mock sky (--sim SO): LAMBDA so_v3 maps, the pipeline's own CMB realisations, white noise
+    SO_COMPONENTS = ("cmb", "noise", "ksz", "tsz", "cib", "radio", "dust", "lowfreq_galactic", "all")
+
     def __init__(
         self,
         components: list,
@@ -55,6 +58,8 @@ class Pipeline:
         pcilc_eps: float | None = None,
         # topology
         topology: str | None = None,
+        # "Planck" (default) or "SO" (Simons Observatory LAT mock maps: download, process and wavelet steps)
+        sim: str = "Planck",
     ):
         self.components = components
         self.wavelet_components = wavelet_components
@@ -95,12 +100,27 @@ class Pipeline:
         # pcILC tolerance |w^T b| <= eps on the single deprojected component; None -> cILC (exact null)
         self.pcilc_eps = None if pcilc_eps is None else float(pcilc_eps)
         ilc_mode(deproject=self.deproject, pcilc_eps=self.pcilc_eps)  # validate the combination up front
-        self.mixture_tag = foreground_tag(components)  # validates component names up front; "" for the full FFP10 set (plain cfn)
+        self.sim = str(sim).strip().lower()
+        if self.sim not in {"planck", "so"}:
+            raise ValueError(
+                f"Unknown sim='{sim}'. "
+                "Allowed values are 'Planck' and 'SO'."
+            )
+        if self.sim == "so":
+            # SO products carry so_ names, not a foreground-mixture tag; the SO component names are checked instead
+            unknown = [c for c in components if c not in self.SO_COMPONENTS]
+            if unknown:
+                raise ValueError(f"Unknown SO component(s) {unknown}: expected any of {list(self.SO_COMPONENTS)}.")
+            self.mixture_tag = ""
+        else:
+            self.mixture_tag = foreground_tag(components)  # validates component names up front; "" for the full FFP10 set (plain cfn)
 
         self.topology = topology
 
     def _tagged(self, comp: str) -> str:
         """CFN-type product name with the foreground tag of self.components (cfn -> cfn-a1-d3-f1-s1); other names unchanged."""
+        if self.sim == "so":
+            return comp  # SO products are told apart by their so_ file names
         return mixture_tagged_component(comp, self.components)
 
     # -------------------------
@@ -123,6 +143,7 @@ class Pipeline:
             self.realisations,
             start_realisation=self.start_realisation,
             directory=self.directory,
+            sim=self.sim,
         )
         downloader.download_all()
 
@@ -158,6 +179,7 @@ class Pipeline:
             ps_brightness_scale = self.ps_brightness_scale,
             ps_injection_mode = self.ps_injection_mode,
             topology=self.topology,
+            sim=self.sim,
         )
         processor.produce_and_save_maps()
 
@@ -193,6 +215,7 @@ class Pipeline:
             ps_brightness_scale = self.ps_brightness_scale,
             ps_injection_mode = self.ps_injection_mode,
             topology=self.topology,
+            sim=self.sim,
         )
         processor.produce_and_save_wavelet_transforms(
             self.N_directions,
@@ -226,6 +249,7 @@ class Pipeline:
             ps_brightness_scale = self.ps_brightness_scale,
             ps_injection_mode = self.ps_injection_mode,
             topology=self.topology,
+            sim=self.sim,
         )
         processor.produce_and_save_cmb_wavelet_transforms(
             self.N_directions,
@@ -245,7 +269,12 @@ class Pipeline:
                   f"largest_free_chunk={ms.get('largest_free_chunk', 'n/a')}",
                   f"num_allocs={ms.get('num_allocs', 'n/a')}")
               
-        ft = FileTemplates(self.directory).file_templates
+        if self.sim == "so":
+            raise NotImplementedError(
+                "The SO path stops after the wavelet step: step_ilc still reads and writes the Planck file names "
+                "(the so_ ILC templates of FileTemplates are defined but not used yet)."
+            )
+        ft = FileTemplates(self.directory, topology=self.topology).file_templates
     
         # Templates
         file_template = ft.get("wavelet_coeffs") or ft.get("wavelet_c_j")
@@ -413,7 +442,7 @@ class Pipeline:
         N_directions_ = self.N_directions if N_directions is None else int(N_directions)
 
         # --- templates + processed-CFN detection ---
-        files = FileTemplates(self.directory)
+        files = FileTemplates(self.directory, topology=self.topology)
         ft = files.file_templates
         cfn_key = self._tagged("cfn")  # cfn, or e.g. cfn-dust-ff-spindust-sync for a partial mixture
         has_processed_cfn = ("processed_cfn" in ft) or ("cfn" in ft)
@@ -430,7 +459,10 @@ class Pipeline:
         # --- make a local copy of templates and alias processed_<cfn_key> -> <cfn_key> if needed ---
         ft_local = dict(ft)
         register_mixture_component_template(ft_local, files.output_directories, cfn_key)
-        if (f"processed_{cfn_key}" not in ft_local) and (cfn_key in ft_local):
+        if self.sim == "so":
+            ft_local["processed_cmb"] = ft_local["so_processed_cmb"]
+            ft_local["processed_cfn"] = ft_local["so_cfn"]
+        elif (f"processed_{cfn_key}" not in ft_local) and (cfn_key in ft_local):
             ft_local[f"processed_{cfn_key}"] = ft_local[cfn_key]
 
         conv = MapAlmConverter(ft_local)
@@ -590,7 +622,7 @@ class Pipeline:
         overwrite = self.overwrite if overwrite is None else overwrite
     
         # templates + processed-CFN detection (mirror)
-        files = FileTemplates(self.directory)
+        files = FileTemplates(self.directory, topology=self.topology)
         ft = files.file_templates
         cfn_key = self._tagged("cfn")  # cfn, or e.g. cfn-dust-ff-spindust-sync for a partial mixture
         has_processed_cfn = ("processed_cfn" in ft) or ("cfn" in ft)
@@ -912,8 +944,10 @@ def main():
                         choices=['circular_ps', 'pixel_ps'],
                         default='pixel_ps',
                         help="How to build injected extra features.")
-    parser.add_argument('--topology', type=str, choices=['Toy', 'E1'], default=None,
+    parser.add_argument('--topology', type=str, choices=['Toy', 'E1', 'E2', 'E3'], default=None,
                         help="Topology CMB realisation set to use. Omit for the standard (non-topology) CMB maps.")
+    parser.add_argument('--sim', type=str, choices=['Planck', 'SO'], default='Planck',
+                        help="Simulated experiment. SO: Simons Observatory LAT mock maps (download, process and wavelets steps).")
 
     # Constrained ILC: preserve the extracted component (--ilc-components); null (cILC) or bound (pcILC) the listed ones
     parser.add_argument(
@@ -972,6 +1006,7 @@ def main():
         deproject=args.deproject,
         nsamp=args.nsamp,
         topology=args.topology,
+        sim=args.sim,
         pcilc_eps=args.pcilc_eps,
         ps_component=args.ps_component,
         n_points=args.n_points,

@@ -602,6 +602,29 @@ class SILCTools():
 
         return (smoothed, info) if return_info else smoothed
 
+    @staticmethod
+    def smoothed_covariance_polarisation(
+        MW_Map1, MW_Map2, beam, method="jax_cuda"
+    ):
+
+        L = MW_Map1.shape[0]
+
+        Rpix = np.conj(MW_Map1) * MW_Map2
+
+        Ralm = s2fft.forward(
+            Rpix, L=L, spin=0,
+            method=method, spmd=False, reality=False
+        )
+
+        smoothed = s2fft.inverse(
+            Ralm * beam[:, None],
+            L=L, spin=0,
+            method=method, spmd=False, reality=False
+        )
+
+        return np.asarray(smoothed)
+
+
 
     @staticmethod
     def compute_covariance(task):
@@ -816,6 +839,35 @@ class SILCTools():
                 doubled_MW_wav_c_j[(freq_tag, s)] = doubled
 
         return doubled_MW_wav_c_j
+
+    @staticmethod
+    def calculate_covariance_matrix_polarisation(
+        frequency_maps, beam, method="jax_cuda"
+    ):
+        Nfreq = len(frequency_maps)
+        H, W = frequency_maps[0].shape
+
+        R = np.zeros(
+            (Nfreq, Nfreq, H, W),
+            dtype=np.complex128
+        )
+        for i in range(Nfreq):
+            for j in range(i, Nfreq):
+
+                R[i, j] = SILCTools.smoothed_covariance_polarisation(
+                    frequency_maps[i],
+                    frequency_maps[j],
+                    beam,
+                    method=method
+                )
+
+                if i == j:
+                    R[i, i] = R[i, i].real
+                else:
+                    R[j, i] = R[i, j].conj()
+
+        return R
+
 
 
     @staticmethod
@@ -1274,6 +1326,33 @@ class SILCTools():
         raise ValueError(
             f"Unexpected weight_vector shape {W.shape}; expected (F,) or {cube.shape}."
         )
+
+    @staticmethod
+    def compute_weights_polarisation(R):
+
+        R_Pix = np.moveaxis(R, (0, 1), (-2, -1))
+
+        spatial_shape = R_Pix.shape[:-2]
+        N_freq = R_Pix.shape[-1]
+
+        weight_vectors = np.zeros(
+            (*spatial_shape, N_freq),
+            dtype=np.complex128
+        )
+
+        identity_vector = np.ones(N_freq, dtype=float)
+
+        for p in np.ndindex(spatial_shape):
+
+            Rij = R_Pix[p]
+
+            num = np.linalg.solve(Rij, identity_vector)
+            den = np.dot(identity_vector, num)
+
+            weight_vectors[p] = num / den
+
+        return weight_vectors
+
 
     @staticmethod
     def trim_to_original(MW_Doubled_Map: np.ndarray, scale: int, realisation: int, method: str, *,

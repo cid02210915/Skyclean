@@ -253,10 +253,10 @@ class HPTools():
             numpy.ndarray: The healpix map with converted units.    
         """
         if frequency == "545":
-            unit_conversion = 57.117072864249856
+            unit_conversion = 58.0356   # MJy/sr per K_CMB, Planck's band-integrated value (was 57.117072864249856)
             hp_map /= unit_conversion
         if frequency == "857":
-            unit_conversion = 1.4357233820474276
+            unit_conversion = 2.2681    # MJy/sr per K_CMB, Planck's band-integrated value (was 1.4357233820474276)
             hp_map /= unit_conversion
         else:
             hp_map = hp_map  # No conversion for other frequencies
@@ -360,6 +360,334 @@ class HPTools():
         min_nside = lmax / 2
         nside = 2 ** np.ceil(np.log2(min_nside)) # find the smallest power of 2 greater than or equal to min_nside
         return int(nside)
+
+    @staticmethod
+    def convolve_and_reduce_polarisation(
+        Q, U, lmax, nside, standard_fwhm_rad
+    ):
+        """Convolve Q/U to the standard beam and reduce resolution."""
+
+        E_alm, B_alm = hp.map2alm_spin(
+            [Q, U], spin=2, lmax=lmax
+        )
+
+        bl = hp.gauss_beam(
+            standard_fwhm_rad, lmax=lmax, pol=True
+        )
+
+        E_alm = hp.almxfl(E_alm, bl[:, 1])
+        B_alm = hp.almxfl(B_alm, bl[:, 2])
+
+        return hp.alm2map_spin(
+            [E_alm, B_alm], nside=nside, spin=2, lmax=lmax
+        )
+
+    @staticmethod
+    def deconvolve_and_convolve_and_reduce_polarisation(
+        Q, U, lmax, nside, frequency, standard_fwhm_rad,
+        beam_path=None, hfi_is_power=None
+    ):
+        """Deconvolve native beam, reconvolve and reduce Q/U."""
+
+        E_alm, B_alm = hp.map2alm_spin(
+            [Q, U], spin=2, lmax=lmax
+        )
+
+        LFI_beam_fwhm = {
+            "030": 32.33,
+            "044": 27.01,
+            "070": 13.25
+        }
+
+        # LFI: Gaussian beam
+        if frequency in LFI_beam_fwhm:
+            fwhm_rad = np.radians(
+                LFI_beam_fwhm[frequency] / 60
+            )
+
+            bl = hp.gauss_beam(
+                fwhm_rad, lmax=lmax, pol=True
+            )
+
+            bl_E = bl[:, 1]
+            bl_B = bl[:, 2]
+
+        # HFI: RIMO polarisation beams
+        else:
+            if beam_path is None or hfi_is_power is None:
+                raise ValueError("HFI beam convention must be verified.")
+
+            with fits.open(beam_path) as hfi:
+                bl_E = hfi[1].data["E"][:lmax + 1]
+                bl_B = hfi[1].data["B"][:lmax + 1]
+
+            if hfi_is_power:
+                bl_E = np.sqrt(bl_E)
+                bl_B = np.sqrt(bl_B)
+
+        bl_E = np.maximum(bl_E, 1e-3)
+        bl_B = np.maximum(bl_B, 1e-3)
+
+        # Common beam
+        standard_bl = hp.gauss_beam(
+            standard_fwhm_rad, lmax=lmax, pol=True
+        )
+
+        # Deconvolution and reconvolution
+        E_alm = hp.almxfl(E_alm, standard_bl[:, 1] / bl_E)
+        B_alm = hp.almxfl(B_alm, standard_bl[:, 2] / bl_B)
+
+        return hp.alm2map_spin(
+            [E_alm, B_alm], nside=nside, spin=2, lmax=lmax
+        )
+
+    @staticmethod
+    def unit_convert_so(hp_map: np.ndarray) -> np.ndarray:
+        """
+        Convert LAMBDA SO forecast temperature maps
+        from uK to K.
+        """
+        return np.asarray(hp_map, dtype=np.float64) * 1e-6
+
+    @staticmethod
+    def tsz_y_to_kcmb(
+        y_map: np.ndarray,
+        frequency: str,
+        Tcmb: float = 2.726,
+    ) -> np.ndarray:
+        """
+        Convert the LAMBDA tSZ Compton-y map to K_CMB
+        at the requested frequency.
+        """
+
+        h = 6.62607015e-34
+        k_b = 1.380649e-23
+
+        nu_hz = float(frequency) * 1e9
+
+        x = h * nu_hz / (k_b * Tcmb)
+
+        g_nu = x / np.tanh(x / 2.0) - 4.0
+
+        return (
+            np.asarray(y_map, dtype=np.float64)
+            * Tcmb
+            * g_nu
+        )
+
+    @staticmethod
+    def get_so_lat_fwhm_rad(frequency: str) -> float:
+        """
+        Nominal SO LAT beam FWHM for the 2019 forecast bands.
+        """
+        fwhm_arcmin = {
+            "027": 7.4,
+            "039": 5.1,
+            "093": 2.2,
+            "145": 1.4,
+            "225": 1.0,
+            "280": 0.9,
+        }
+        if frequency not in fwhm_arcmin:
+            raise ValueError(
+                f"Unsupported SO LAT frequency: {frequency}"
+            )
+
+        return np.radians(
+            fwhm_arcmin[frequency] / 60.0
+        )
+
+    @staticmethod
+    def get_so_common_fwhm_rad(frequencies) -> float:
+        """
+        Common SO LAT instrumental beam.
+
+        Uses the largest FWHM among the frequency channels
+        included in the current run.
+        """
+        if len(frequencies) == 0:
+            raise ValueError(
+                "frequencies cannot be empty"
+            )
+
+        return max(
+            HPTools.get_so_lat_fwhm_rad(frequency)
+            for frequency in frequencies
+        )
+
+    @staticmethod
+    def beam_deconvolve_and_convolve_so(
+        hp_map: np.ndarray,
+        lmax: int,
+        input_fwhm_rad: float,
+        standard_fwhm_rad: float,
+    ) -> np.ndarray:
+        """
+        Deconvolve a known Gaussian input beam and
+        reconvolve to the requested common Gaussian beam.
+        """
+
+        if standard_fwhm_rad < input_fwhm_rad:
+            raise ValueError(
+                "Requested common beam is narrower than "
+                "the input beam."
+            )
+        nside = hp.get_nside(hp_map)
+        alm = hp.map2alm(hp_map,lmax=lmax)
+
+        input_bl = hp.gauss_beam(input_fwhm_rad, lmax=lmax, pol=False)
+        standard_bl = hp.gauss_beam(standard_fwhm_rad, lmax=lmax, pol=False)
+
+        alm_beamed = hp.almxfl(alm, standard_bl / input_bl)
+
+        return hp.alm2map(alm_beamed, nside=nside)
+
+    @staticmethod
+    def deconvolve_and_convolve_and_reduce_so(
+        hp_map: np.ndarray,
+        lmax: int,
+        nside: int,
+        input_fwhm_rad: float,
+        standard_fwhm_rad: float,
+    ) -> np.ndarray:
+        """
+        Deconvolve a known Gaussian input beam,
+        reconvolve to the common beam,
+        then reduce to the requested NSIDE.
+        """
+        hp_map_beamed = (
+            HPTools.beam_deconvolve_and_convolve_so(
+                hp_map,
+                lmax=lmax,
+                input_fwhm_rad=input_fwhm_rad,
+                standard_fwhm_rad=standard_fwhm_rad,
+            )
+        )
+        hp_map_reduced, _ = (
+            HPTools.reduce_hp_map_resolution(
+                hp_map_beamed,
+                lmax=lmax,
+                nside=nside,
+            )
+        )
+        return hp_map_reduced
+
+    @staticmethod
+    def generate_so_lat_white_noise(
+        frequency: str,
+        nside: int,
+        realisation: int,
+    ) -> np.ndarray:
+        """
+        Generate one SO LAT baseline temperature
+        white-noise map in K_CMB.
+        """
+
+        noise_uk_arcmin = {
+            "027": 71.0,
+            "039": 36.0,
+            "093": 8.0,
+            "145": 10.0,
+            "225": 22.0,
+            "280": 54.0,
+        }
+
+        if frequency not in noise_uk_arcmin:
+            raise ValueError(
+                f"Unsupported SO LAT frequency: {frequency}"
+            )
+
+        # HEALPix pixel area in arcmin^2
+        pixel_area_arcmin2 = hp.nside2pixarea(nside, degrees=True)* 60.0**2
+
+        # uK-arcmin -> per-pixel RMS in K_CMB
+        sigma_pix_k = (
+            noise_uk_arcmin[frequency]
+            / np.sqrt(pixel_area_arcmin2)
+            * 1e-6
+        )
+
+        # Reproducible independent realisation
+        seed = (
+            12345
+            + 10000 * realisation
+            + int(frequency)
+        )
+
+        rng = np.random.default_rng(seed)
+
+        return rng.normal(
+            loc=0.0,
+            scale=sigma_pix_k,
+            size=hp.nside2npix(nside),
+        )
+
+    @staticmethod
+    def generate_so_lat_noise(
+        frequency: str,
+        nside: int,
+        lmax: int,
+        realisation: int,
+        f_sky: float = 0.6,
+    ) -> np.ndarray:
+        """
+        Generate SO LAT baseline temperature noise,
+        including white and atmospheric noise, in K_CMB.
+        """
+        import sys
+
+        if "/home/agnes" not in sys.path:
+            sys.path.insert(0, "/home/agnes")
+
+        import SO_Noise_Calculator_Public_v3_1_1 as SO
+
+        lat = SO.SOLatV3point1(
+            sensitivity_mode="baseline"
+        )
+
+        ell_so, N_T, _ = lat.get_noise_curves(
+            f_sky=f_sky,
+            ell_max=lmax + 1,
+            delta_ell=1,
+            deconv_beam=False,
+            full_covar=False,
+        )
+
+        # Select frequency channel
+        bands = lat.get_bands().astype(int)
+
+        if int(frequency) not in bands:
+            raise ValueError(
+                f"Unsupported SO LAT frequency: {frequency}"
+            )
+
+        idx = np.where(bands == int(frequency))[0][0]
+
+        # Noise spectrum: uK_CMB^2 -> K_CMB^2
+        noise_cl = np.zeros(lmax + 1, dtype=np.float64)
+        noise_cl[ell_so] = N_T[idx] * 1e-12
+
+        # Reproducible independent realisation
+        seed = 12345 + 10000 * realisation + int(frequency)
+
+        # Generate Gaussian noise with the specified spectrum
+        state = np.random.get_state()
+
+        try:
+            np.random.seed(seed)
+
+            noise_map = hp.synfast(
+                noise_cl,
+                nside=nside,
+                lmax=lmax,
+                pixwin=False,
+                fwhm=0.0,
+            )
+        finally:
+            np.random.set_state(state)
+
+        return noise_map
+
     
 
 class MWTools():
@@ -1036,3 +1364,72 @@ class SamplingConverters():
             """
             mw_alm = s2fft.forward(mwss_map, L=L, sampling = "mwss", reality = True)
             return s2fft.inverse(mw_alm, L=L, sampling = "mw", reality = True)
+
+    @staticmethod
+    def hp_polarisation_alm_2_mw_alm(E_alm, B_alm, lmax):
+        """Convert HEALPix E/B alm to MW spin-2 alm."""
+
+        E_mw = SamplingConverters.hp_alm_2_mw_alm(E_alm, lmax)
+        B_mw = SamplingConverters.hp_alm_2_mw_alm(B_alm, lmax)
+
+        return -(E_mw + 1j * B_mw)
+
+    @staticmethod
+    def mw_polarisation_alm_2_hp_alm(mw_alm, lmax):
+        """Convert MW spin-2 alm to HEALPix E/B alm."""
+
+        m = np.arange(-lmax, lmax + 1)
+
+        alm_minus = (-1.0)**m * mw_alm[:, ::-1].conj()
+
+        E_mw = -(mw_alm + alm_minus) / 2
+        B_mw = (alm_minus - mw_alm) / (2j)
+
+        E_alm = SamplingConverters.mw_alm_2_hp_alm(E_mw, lmax)
+        B_alm = SamplingConverters.mw_alm_2_hp_alm(B_mw, lmax)
+
+        return E_alm, B_alm
+
+    @staticmethod
+    def hp_polarisation_2_mw_map(Q, U, lmax, method="jax_cuda"):
+        """Convert HEALPix Q/U maps to an MW spin-2 map."""
+
+        L = lmax + 1
+
+        E_alm, B_alm = hp.map2alm_spin(
+            [Q, U], spin=2, lmax=lmax
+        )
+
+        mw_alm = SamplingConverters.hp_polarisation_alm_2_mw_alm(
+            E_alm, B_alm, lmax
+        )
+
+        mw_map = s2fft.inverse(
+            mw_alm, L=L, spin=2, method=method, reality=False
+        )
+
+        return mw_map
+
+    @staticmethod
+    def mw_polarisation_2_hp_map(mw_map, lmax, method="jax_cuda"):
+        """Convert an MW spin-2 map to HEALPix Q/U maps."""
+
+        L = lmax + 1
+
+        mw_alm = s2fft.forward(
+            mw_map, L=L, spin=2, method=method, reality=False
+        )
+
+        E_alm, B_alm = SamplingConverters.mw_polarisation_alm_2_hp_alm(
+            mw_alm, lmax
+        )
+
+        Q, U = hp.alm2map_spin(
+            [E_alm, B_alm],
+            nside=HPTools.get_nside_from_lmax(lmax),
+            spin=2,
+            lmax=lmax
+        )
+
+        return Q, U
+

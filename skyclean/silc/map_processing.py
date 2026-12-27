@@ -56,6 +56,7 @@ class ProcessMaps():
                  ps_radius_range: tuple = (1.0, 1.0),
                  ps_brightness_scale: float = 1.0,
                  ps_injection_mode: str = "circular_ps",
+                 sim: str = "Planck",
                 ): 
         """
         Parameters: 
@@ -69,7 +70,14 @@ class ProcessMaps():
             lam (int): lambda factor (scaling) for the wavelet transform.
             method (str): s2fft method
             overwrite (bool): Whether to overwrite existing files.
+            sim (str): "Planck" (default) or "SO" (Simons Observatory LAT mock maps, see create_cfn_so).
         """
+        self.sim = str(sim).strip().lower()
+        if self.sim not in {"planck", "so"}:
+            raise ValueError(
+                f"Unknown sim='{sim}'. "
+                "Allowed values are 'Planck' and 'SO'."
+            )
         self.components = components
         self.wavelet_components = wavelet_components
         self.frequencies = frequencies
@@ -99,6 +107,7 @@ class ProcessMaps():
 
         self.file_templates = files.file_templates
         self.download_templates = files.download_templates
+        self.so_file_templates = files.so_file_templates
         self.pixel_ps_output_key = None
 
         if 'extra_feature' in components:
@@ -128,7 +137,7 @@ class ProcessMaps():
         # The foreground mixture tags every CFN-type product name (cfn -> cfn-a1-d3-f1-s1, cfn-dust-ff-spindust-sync)
         # so different mixtures never collide; "" for the full FFP10 set, which keeps the plain cfn. Applied after the
         # pixel_ps rename so cfne_pix_N is tagged too.
-        self.mixture_tag = foreground_tag(components)
+        self.mixture_tag = "" if self.sim == "so" else foreground_tag(components)
         if self.mixture_tag:
             bases = list(CFN_PRODUCT_KEYS) + ([self.pixel_ps_output_key] if self.pixel_ps_output_key else [])
             for base in bases:
@@ -251,6 +260,8 @@ class ProcessMaps():
         Returns:
             np.ndarray: The CFN map in HP format.
         """
+        if self.sim == "so":
+            return self.create_cfn_so(frequency, realisation, save=save)
         desired_lmax = self.desired_lmax
         standard_fwhm_rad = np.radians(5 / 60)
         nside = HPTools.get_nside_from_lmax(desired_lmax)
@@ -364,6 +375,230 @@ class ProcessMaps():
             #plt.show()
             cfn += hp_map_reduced
         return cfn
+
+    def _apply_so_footprint(self, hp_map):
+    
+        nside = hp.get_nside(hp_map)
+        footprint_path = os.path.join(
+            os.path.dirname(__file__),
+            f"SO_LAT_classical_mask_nside{nside}.fits",
+        )
+        if not os.path.exists(footprint_path):
+            raise FileNotFoundError(
+                f"No SO LAT footprint found for Nside={nside}: "
+                f"{footprint_path}"
+            )
+        footprint = hp.read_map(
+            footprint_path,
+            field=0,
+            nest=False,
+            dtype=np.float64,
+        )
+        if hp.get_nside(footprint) != nside:
+            raise ValueError(
+                f"SO footprint Nside={hp.get_nside(footprint)} "
+                f"does not match map Nside={nside}."
+            )
+        return hp_map * footprint
+
+    def create_cfn_so(
+        self,
+        frequency: str,
+        realisation: int,
+        save=True,
+    ):
+        """
+        Create one SO CFN frequency map by processing
+        and summing the requested SO components.
+        """
+        desired_lmax = self.desired_lmax
+        nside = HPTools.get_nside_from_lmax(desired_lmax)
+
+        standard_fwhm_rad = (
+            HPTools.get_so_common_fwhm_rad(
+                self.frequencies
+            )
+        )
+        cfn = np.zeros(
+            hp.nside2npix(nside),
+            dtype=np.float64,
+        )
+
+        for comp in self.components:
+            processed_comp = "so_processed_" + comp
+            output_path = self.file_templates[
+                processed_comp
+            ].format(
+                frequency=frequency,
+                realisation=realisation,
+                lmax=desired_lmax,
+            )
+
+            if (os.path.exists(output_path) and self.overwrite is False):
+                hp_map_processed = hp.read_map(
+                    output_path
+                )
+
+            elif comp == "noise":
+                # Generate native SO LAT white noise
+                hp_map_processed = (
+                    HPTools.generate_so_lat_white_noise(
+                        frequency=frequency,
+                        nside=nside,
+                        realisation=realisation,
+                    )
+                )
+                # Native SO LAT beam
+                input_fwhm_rad = (
+                    HPTools.get_so_lat_fwhm_rad(
+                        frequency
+                    )
+                )
+                # Native beam -> common beam
+                hp_map_processed = (
+                    HPTools.beam_deconvolve_and_convolve_so(
+                        hp_map_processed,
+                        lmax=desired_lmax,
+                        input_fwhm_rad=input_fwhm_rad,
+                        standard_fwhm_rad=standard_fwhm_rad,
+                    )
+                )
+                hp_map_processed = self._apply_so_footprint(hp_map_processed)
+            else:
+                hp_map_processed = self.process_so_map(
+                    comp,
+                    frequency,
+                    realisation,
+                )
+                
+            if save and (
+                self.overwrite
+                or not os.path.exists(output_path)
+            ):
+                save_map(
+                    output_path,
+                    hp_map_processed,
+                    self.overwrite,
+                )
+
+            cfn += hp_map_processed
+        return cfn
+
+    def process_so_map(self, comp: str, frequency: str, realisation: int):
+        """
+        Process one mock SO LAT frequency map.
+
+        Component construction:
+            CMB
+                K_CMB -> native SO beam
+
+            kSZ / CIB / radio / dust
+                uK_CMB -> K_CMB -> native SO beam
+
+            tSZ
+                Compton-y -> K_CMB -> native SO beam
+
+            low-frequency Galactic
+                pre-beamed at 17 arcmin -> handled separately
+
+            noise
+                SO white-noise depth [uK-arcmin] -> K_CMB noise map -> added after native SO beam
+
+        Final processing:
+            summed SO frequency map
+                -> deconvolve native SO beam
+                -> convolve to common SO beam
+                -> reduce to target lmax / NSIDE
+        """
+        desired_lmax = self.desired_lmax
+        nside = HPTools.get_nside_from_lmax(desired_lmax)
+
+        # Common SO beam = largest native LAT beam
+        # among the frequencies selected for this run.
+        standard_fwhm_rad = (
+            HPTools.get_so_common_fwhm_rad(
+                self.frequencies
+            )
+        )
+
+        # ==================================================
+        # Input path
+        # ==================================================
+        if comp == "cmb":
+            # Use existing unlensed CMB realisation.
+            # Keep existing CMB path handling unchanged.
+            filepath = self.file_templates[
+                "cmb"
+            ].format(realisation=realisation)
+        else:
+            filepath = self.so_file_templates[
+                comp
+            ].format(frequency=frequency)
+
+        # ==================================================
+        # Load map
+        # ==================================================
+        hp_map = hp.read_map(
+            filepath,
+            field=0,
+        )
+
+        # ==================================================
+        # Unit conversion
+        # ==================================================
+        if comp == "cmb":
+            # Existing CMB realisation is already in K.
+            pass
+
+        elif comp == "tsz":
+            # LAMBDA tSZ:
+            # Compton-y -> K_CMB.
+            hp_map = HPTools.tsz_y_to_kcmb(hp_map, frequency)
+
+        else:
+            # LAMBDA kSZ, CIB, radio, dust,
+            # low-frequency Galactic maps:
+            # uK -> K.
+            hp_map = HPTools.unit_convert_so(hp_map)
+
+        # ==================================================
+        # Beam + target NSIDE
+        # ==================================================
+        if comp == "lowfreq_galactic":
+            # This LAMBDA map already has
+            # a documented 17 arcmin filter.
+            input_fwhm_rad = np.radians(17.0 / 60.0)
+
+            hp_map_processed = (
+                HPTools.deconvolve_and_convolve_and_reduce_so(
+                    hp_map,
+                    lmax=desired_lmax,
+                    nside=nside,
+                    input_fwhm_rad=input_fwhm_rad,
+                    standard_fwhm_rad=standard_fwhm_rad,
+                )
+            )
+        else:
+            # No documented input beam:
+            # directly convolve to common SO beam,
+            # then reduce to target NSIDE.
+            hp_map_processed = (
+                HPTools.convolve_and_reduce(
+                    hp_map,
+                    lmax=desired_lmax,
+                    nside=nside,
+                    standard_fwhm_rad=standard_fwhm_rad,
+                )
+            )
+        # ==================================================
+        # SO LAT survey footprint
+        # ==================================================
+        hp_map_processed = self._apply_so_footprint(
+            hp_map_processed
+        )
+
+        return hp_map_processed
+
 
     def create_cfn_with_extra_features(self, frequency: str, realisation: int, 
                                       center_lon_deg: list | None = None, center_lat_deg: list | None = None, radius_deg: list | None = None,
@@ -632,6 +867,9 @@ class ProcessMaps():
             hp_map_reduced = HPTools.convolve_and_reduce(
                 hp_map, lmax=desired_lmax, nside=nside, standard_fwhm_rad=standard_fwhm_rad
             )
+        # SO LAT survey footprint
+        if self.sim == "so":
+            hp_map_reduced = self._apply_so_footprint(hp_map_reduced)
             
         if save:
             save_map(out_path, hp_map_reduced, self.overwrite)
@@ -705,6 +943,22 @@ class ProcessMaps():
         desired_lmax = self.desired_lmax
         frequencies = self.frequencies
         target_nside = HPTools.get_nside_from_lmax(desired_lmax)
+
+        # ==========================================
+        # SO mock maps: one so_cfn map per realisation and frequency
+        # ==========================================
+        if self.sim == "so":
+            for realisation in range(self.realisations):
+                realisation += self.start_realisation
+                for frequency in frequencies:
+                    cfn_output_path = self.file_templates["so_cfn"].format(frequency=frequency, realisation=realisation, lmax=desired_lmax)
+                    if os.path.exists(cfn_output_path) and self.overwrite == False:
+                        print(f"SO CFN map at {frequency} GHz for realisation {realisation} already exists. Skipping processing.")
+                        continue
+                    cfn_map = self.create_cfn_so(frequency, realisation, save=True)
+                    hp.write_map(cfn_output_path, cfn_map, overwrite=True)
+                    print(f"SO CFN map at {frequency} GHz for realisation {realisation} saved to {cfn_output_path}")
+            return
 
         # ==========================================
         # process real Planck map
@@ -876,9 +1130,14 @@ class ProcessMaps():
         # load in processed map ('real' keeps the 'real' tag in the wavelet/ILC filenames but
         # must read the processed map, never the raw downloaded FITS)
         input_key = "processed_real" if comp == "real" else comp
+        wavelet_key, scaling_key = "wavelet_coeffs", "scaling_coeffs"
+        if self.sim == "so":
+            # SO maps and their wavelet coefficients live under so_ names (so_cfn, so_processed_<comp>, so_wavelet_coeffs)
+            input_key = "so_cfn" if comp == "cfn" else "so_processed_" + comp
+            wavelet_key, scaling_key = "so_wavelet_coeffs", "so_scaling_coeffs"
         filepath = self.file_templates[input_key].format(frequency=frequency, realisation=realisation, lmax=lmax, lam = lam) # input path
-        wavelet_coeffs_path = self.file_templates["wavelet_coeffs"]
-        scaling_coeffs_path = self.file_templates["scaling_coeffs"]
+        wavelet_coeffs_path = self.file_templates[wavelet_key]
+        scaling_coeffs_path = self.file_templates[scaling_key]
         if os.path.exists(wavelet_coeffs_path.format(comp=comp, frequency=frequency, scale=0, 
                                                      realisation=realisation, lmax=lmax, N_directions=N_directions, lam = lam)) and self.overwrite == False:
             # test if scale 0 exists; this means the transform has already been created
