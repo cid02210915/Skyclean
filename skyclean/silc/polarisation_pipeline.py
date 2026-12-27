@@ -19,6 +19,8 @@ class PolarisationPipeline:
         directory: str = "/Scratch/agnes/data",
         nsamp: float = 1200,
         hfi_is_power: bool | None = None,
+        experiment: str = "Planck",
+        target_fwhm: float | None = None,
     ):
         self.components = components
         self.wavelet_components = wavelet_components
@@ -35,7 +37,11 @@ class PolarisationPipeline:
         self.directory = directory
         self.nsamp = nsamp
         self.spin = 2
-        self.target_fwhm = 5.0
+        self.experiment = experiment
+        self.target_fwhm = (
+            target_fwhm if target_fwhm is not None
+            else (70.5 if experiment.lower() == "litebird" else 5.0)
+        )
         self.hfi_is_power = hfi_is_power
 
         self.processor = ProcessPolarisationMaps(self)
