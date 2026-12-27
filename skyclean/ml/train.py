@@ -258,6 +258,10 @@ class Train:
         """Folder of the run's checkpoints, log and statistics: ML/models/<run_id> (overridden by TrainWavelet)."""
         return os.path.join(FileTemplates(self.directory).output_directories["ml_models"], self.run_id)
 
+    def _build_model(self, L: int):
+        """The network of the run at band-limit L (TrainPolarisation builds it with its own input and output channels)."""
+        return S2_UNET(L, len(self.frequencies), chs=self.chs, filter_type=self.filter_type, rngs=self.rngs)
+
     @staticmethod
     def clear_gpu_cache():
         """Clear JAX and Python GC cache to free GPU memory."""
@@ -732,7 +736,7 @@ class Train:
 
         train_iter, val_iter = iter(tfds.as_numpy(train_ds)), iter(tfds.as_numpy(val_ds))
 
-        model = S2_UNET(L, len(self.frequencies), chs=self.chs, filter_type=self.filter_type, rngs=self.rngs)
+        model = self._build_model(L)
         print(f"[Model] Channel configuration: {self.chs} | filter_type: {self.filter_type}")
         print_gpu_usage("After model creation")
 
@@ -786,7 +790,7 @@ class Train:
         # mask (pixel loss: weights = quadrature weights * mask; harmonic loss: spectra of the masked maps).
         _, by0 = next(iter(tfds.as_numpy(train_ds.take(1))))
         if not masked:
-            mask_mwss = jnp.ones_like(jnp.asarray(by0[0]), dtype=self.dataset.dtype)
+            mask_mwss = jnp.ones_like(jnp.asarray(by0[0][..., :1]), dtype=self.dataset.dtype)  # (H, W, 1): one mask for every output channel
             print(f"[Mask] Training WITHOUT mask (shape: {mask_mwss.shape})")
         else:
             # mask on the MWSS grid as (H, W, 1), in the data precision: bilinear interpolation of the HEALPix mask, values kept in [0, 1]
