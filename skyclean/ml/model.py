@@ -22,17 +22,24 @@ _norms.install()  # two-pass SphericalGroupNorm in every s2ai block (nan fix, se
 
 class S2_UNET(nnx.Module):
     """UNET architecture defined on the sphere, built on s2ai."""
-    def __init__(self, L: int = 512, ch_in = 9, chs: list = None, filter_type="axisymmetric", rngs: nnx.Rngs = nnx.Rngs(0),):
+    def __init__(self, L: int = 512, ch_in = 9, chs: list = None, filter_type="axisymmetric", rngs: nnx.Rngs = nnx.Rngs(0),
+                 ch_out: int = 1):
         """
         Parameters:
             L (int): The maximum multipole for the wavelet transform.
             ch_in (int): Number of input channels.
-            chs (list): List of channel dimensions for each layer. Default: [1, 16, 32, 32, 64]
+            chs (list): List of channel dimensions for each layer. Default: [ch_out, 16, 32, 32, 64]
             filter_type (str): Type of filter to use in the convolutional blocks.
             rngs (nnx.Rngs): Random number generators for initialization.
+            ch_out (int): Number of output channels. Default 1 (temperature); 2 for polarisation (E and B). Every
+                output channel has its own normalisation in the output block, as the single output has for ch_out = 1.
         """
         if chs is None:
-            chs = [1, 16, 32, 32, 64]
+            chs = [ch_out, 16, 32, 32, 64]
+        if chs[0] < ch_out:
+            # the output block mixes the chs[0] maps of the last block pointwise: fewer maps than outputs would make
+            # the outputs multiples of each other
+            raise ValueError(f"chs[0] (the width of the last block before the output) must be at least ch_out = {ch_out}, got chs = {list(chs)}.")
         gr = chs[1]//2
         Ls = [int(L / pow(2, i)) for i in range(len(chs) - 1)]
         print(Ls)
@@ -99,7 +106,7 @@ class S2_UNET(nnx.Module):
             cur_ch = chs[i]
         
         self.output_conv = DiscoConvBlock(
-            (Ls[0], Ls[0]), (chs[0], 1), 1, filter_type=filter_type, activation=None, rngs=rngs
+            (Ls[0], Ls[0]), (chs[0], ch_out), ch_out, filter_type=filter_type, activation=None, rngs=rngs
         )
 
     def __call__(self, x):
